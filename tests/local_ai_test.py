@@ -8,6 +8,7 @@ from unittest.mock import patch, Mock
 
 import numpy as np
 from PIL import Image
+from service.local_ai import recover_accessories
 from service.local_ai import CACHE_LIMIT, CACHE_TTL, PREFIX, Busy, Studio, cache_key, decode_input, prompt_for, settings
 from service.identity import (SIZE, FaceRestorer, PortraitGuide, match_head_light, portrait_prompt,
                               projection, recover_detail, reference_key)
@@ -304,6 +305,36 @@ class LocalInputTest(unittest.TestCase):
             self.assertNotIn("stripes", prompt_for(custom))
             self.assertLess(settings(stripe)[3], settings(base)[3])
             self.assertEqual(settings(stripe), settings(custom))
+
+    def test_accessory_visibility(self):
+        case = dict(body(), items=[dict(slot="包袋", asset=10), dict(slot="鞋履", asset=9)])
+        prompt = prompt_for(case)
+        self.assertIn("single arched handle", prompt)
+        self.assertIn("dark rubber outsoles", prompt)
+        personal = prompt_for(dict(case, items=[dict(slot="包袋", color="蓝"), dict(slot="鞋履")]))
+        self.assertNotIn("burgundy", personal)
+        self.assertNotIn("rubber", personal)
+        # 模拟手指在提手正中、裤脚在鞋面上方，标记只覆盖实际可见的部分。
+        guide = Image.new("RGBA", (640, 960), (180, 180, 180, 255))
+        guide.paste((96, 30, 34, 249), (328, 430, 423, 500))
+        guide.paste((218, 167, 123, 255), (358, 430, 376, 454))
+        guide.paste((40, 40, 40, 252), (205, 912, 275, 926))
+        blob = io.BytesIO()
+        guide.save(blob, "PNG")
+        case["guide"] = PREFIX + base64.b64encode(blob.getvalue()).decode()
+        image = decode_input(case)
+        self.assertEqual(image.mode, "RGBA")
+        self.assertNotEqual(cache_key(case, image), cache_key(case, image.convert("RGB")))
+        for width in (384, 896, 1024):
+            frame = Image.new("RGB", (width, width * 3 // 2), "white")
+            def red(x, y):
+                return frame.getpixel((round(x * width / 640), round(y * width / 640)))[0]
+            recover_accessories(frame, image.convert("RGB"), image.getchannel("A"), case["items"])
+            self.assertLess(red(340, 470), 120)
+            self.assertLess(red(225, 919), 70)
+            self.assertEqual(red(367, 440), 255)
+            self.assertEqual(red(225, 906), 255)
+            self.assertEqual(red(320, 105), 255)
 
     def test_private_item(self):
         case = dict(body(), items=[{"slot": "上衣", "color": "蓝secret", "fabric": "纯棉"}])

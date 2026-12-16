@@ -10,6 +10,7 @@ import { studioLens } from './splats'
 import { hairCloud } from './fibers'
 import { splatLayer } from './splatLayer'
 import { renderTarget, sampling } from './light'
+import { patternOf } from './fitting'
 import { stand, poseHair } from './pose'
 import { vertexFloats, type Mesh, type Figure } from './tailor'
 
@@ -63,6 +64,7 @@ void main(){
 // 按脚尖、足弓和后跟的实际投影定位脚底阴影，高光滚降保留白色织物细节。
 // 接触阴影在视空间按距离衰减，主光与灯位对齐，材质分别使用皮肤包裹光与织物绒光。
 // 脸部、下颌和颈侧使用较宽的柔光源，避免投影掠过喉部时留下硬斜线。
+// 离屏引导图使用透明度的低位标记深度测试后可见的包和鞋，RGB 仍为原始着色。
 // 短发按后颈弧度和发丝方向渐疏，投影和可见面使用同一覆盖率。
 const fragment = `
 precision highp float;
@@ -182,7 +184,10 @@ void main(){
  vec3 lit=albedo*uv.w*(ambient+vec3(.337,.33,.314)*diffuse)+vec3(.091,.08,.066)*edge;
  ${portraitLight} else if(textile>0){
    lit=dressLight(N,light,textile<=2?base:albedo,edge,rim,bounce);
- }else if(kind==5){
+ }else if(kind==8){
+   float grain=fract(sin(dot(floor(loom*1450.),vec3(12.98,78.23,37.72)))*43758.54);
+   lit=lit*(.995+.036*(grain-.5))+.022*rim+.012*glint;
+ }else if(kind==5||kind==9){
    float grazing=pow(1.-abs(N.z),4.);
    float reflection=pow(max(dot(N,normalize(light+vec3(0.,0.,1.))),0.),82.);
    lit+=.06*glint+.148*reflection+.085*grazing;
@@ -205,7 +210,12 @@ void main(){
  lit=lit*softFill+vec3(.107,.105,.097)*card*(textile>0?.36:(kind==1?.55:(kind==2?.76:1.)));
  vec3 high=max(vec3(0.),lit-.837);
  lit-=high*high/(high+.176);
- gl_FragColor=vec4(lit,kind==4?smoothstep(.008,.47,img.a)*.33:1.);
+ float alpha=kind==4?smoothstep(.008,.47,img.a)*.33:1.;
+ if(pass==-1){
+   if(kind==9)alpha=249./255.;
+   if(kind==5||kind==8)alpha=252./255.;
+ }
+ gl_FragColor=vec4(lit,alpha);
 }`
 
 // 静态网格只在换装或修改体型时上传。拖动时仅更新相机与缩放。
@@ -295,7 +305,10 @@ export function studio(gl: GL) {
       gl.bindBuffer(gl.ARRAY_BUFFER, weave)
       gl.bufferData(gl.ARRAY_BUFFER, mesh.clothUV, gl.STATIC_DRAW)
     }
-    const material = kinds.indexOf(mesh.material || 'cloth')
+    const item = mesh.garment
+    const material = mesh.slot === '包袋' ? 9
+      : item?.slot === '鞋履' && patternOf(item) === '运动鞋' ? 8
+      : kinds.indexOf(mesh.material || 'cloth')
     const vb = gl.createBuffer(),
       ib = gl.createBuffer(),
       tex = gl.createTexture()
@@ -525,6 +538,7 @@ export function studio(gl: GL) {
           }
           const rgba = new Uint8Array(w * h * 4)
           frame.paint(() => {
+            gl.uniform1i(pass, -1)
             drawScene()
             gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rgba)
           })

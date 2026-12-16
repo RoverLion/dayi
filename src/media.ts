@@ -9,8 +9,9 @@ import { Platform } from 'react-native'
 import { decode } from 'jpeg-js'
 import { encode } from 'fast-png'
 import { toByteArray, fromByteArray } from 'base64-js'
-import { segment, nearest, shapeDistance, type Raster } from './vision'
-import { goods, type Garment } from './engine'
+import { segment, type Raster } from './vision'
+import { matchSample } from './accessory'
+import type { Garment } from './engine'
 import features from './features.json'
 
 export const covers = [
@@ -83,18 +84,20 @@ export async function pick(camera = false, limit = 640) {
 export const png = (raw: Raster) =>
   'data:image/png;base64,' + fromByteArray(encode({ ...raw, channels: 4 }))
 export function identify(img: Raster, threshold = 26) {
-  const cut = segment(img, threshold)
-  const all = features
-    .map((x, i) => ({ i, d: shapeDistance(x, cut.shape) }))
-    .sort((a, b) => a.d - b.d)
-  const ref = goods[all[0].i]
-  const color = nearest(cut.shape.tone)
+  let cut = segment(img, threshold)
+  const { ref, color, uncertain } = matchSample(cut.img, cut.shape, features)
+  // 白色鞋带与白底接近。标准模式保留更多浅色细节，但不接受包含大片背景的新轮廓。
+  if (ref.slot === '鞋履' && color === '白' && threshold === 24) {
+    const soft = segment(img, 12)
+    if (soft.img.width <= cut.img.width * 1.05 && soft.img.height <= cut.img.height * 1.05)
+      cut = soft
+  }
   return {
     ref,
     color,
     pattern: recognizeCut(ref.slot, ref.name, cut.img),
     photo: png(cut.img),
-    uncertain: cut.coverage > 0.78 || all[0].d > 1.35,
+    uncertain: cut.coverage > 0.78 || uncertain,
   }
 }
 export function splitImage(img: Raster, side: number) {

@@ -159,7 +159,7 @@ test('圆领、翻领内折边沿男女颈根连续围合，领口有厚度且�
   }
 })
 
-test('开衫、衬衫的扣线随各自扣孔转向，皮鞋金属扣露在横带上方', () => {
+test('开衫、衬衫的扣线随各自扣孔转向', () => {
   const shape = proportions(figureProfile({}, '女模'), {})
   for (const id of [0, 1]) {
     const { vertices: v, clothUV: u, sleeveOffset } = garment(shape, id)
@@ -172,15 +172,80 @@ test('开衫、衬衫的扣线随各自扣孔转向，皮鞋金属扣露在横�
     }
     assert.ok(angles.size > 4)
   }
-  const { vertices: v } = garment(shape, 8)
-  let leather = -Infinity,
-    metal = -Infinity
-  for (let i = 0; i < v.length; i += stride) {
-    if (Math.abs(v[i] - 0.065) > 0.004 || Math.abs(v[i + 2] - 0.054) > 0.0025) continue
-    if (v[i + 6] > 0.62) metal = Math.max(metal, v[i + 1])
-    else leather = Math.max(leather, v[i + 1])
+})
+
+test('小号手提包单提手、托特双提手，前片在包口以下独立采样', () => {
+  const shape = proportions(figureProfile({}, '女模'), {})
+  for (const id of [10, 11]) {
+    const { vertices: v, texture } = garment(shape, id)
+    const center = shape.reach + 0.014
+    const handles = new Set()
+    let face = 0
+    for (let i = 0; i < v.length; i += stride) {
+      const y = v[i + 1] + 0.5, depth = v[i + 2] - 0.03
+      if (y > 0.399 && y < 0.417 && v[i] > center) {
+        handles.add(Math.abs(depth) < 0.005 ? 0 : Math.sign(depth))
+      }
+      if (v[i + 11] < 0.7) continue
+      assert.ok(depth > 0)
+      assert.ok(v[i + 10] > 0.4 && v[i + 10] < 1)
+      face++
+    }
+    assert.ok(texture && face > 1000)
+    assert.deepEqual([...handles].sort(), id === 10 ? [0] : [-1, 1])
   }
-  assert.ok(Number.isFinite(leather) && metal > leather)
+})
+
+test('乐福鞋保留皮横带中央狭缝，两只鞋都没有金属扣', () => {
+  const { vertices: v } = garment(proportions(figureProfile({}, '女模'), {}), 8)
+  const slits = [0, 0]
+  for (let i = 0; i < v.length; i += stride) {
+    assert.ok(v[i + 6] < 0.62)
+    if (Math.abs(Math.abs(v[i]) - 0.065) > 0.01 || Math.abs(v[i + 2] - 0.054) > 0.0025) continue
+    if (v[i + 12] < 0.25 && v[i + 1] > -0.464) slits[Number(v[i] > 0)]++
+  }
+  assert.ok(slits.every((count) => count > 5))
+})
+
+test('两只慢跑鞋都保留深色外底、浅灰包头和突出脚背的五处交叉鞋带', () => {
+  const shape = proportions(figureProfile({}, '女模'), {})
+  const { vertices: v } = garment(shape, 9)
+  for (const side of [-1, 1]) {
+    const crosses = Array.from({ length: 5 }, () => [])
+    let sole = 0,
+      cap = 0
+    for (let i = 0; i < v.length; i += stride) {
+      if (v[i] * side < 0) continue
+      const y = v[i + 1] + 0.5,
+        z = v[i + 2],
+        red = Math.round(v[i + 6] * 255)
+      if (y < 0.005 && red < 80) sole++
+      if (z > 0.095 && y > 0.017 && red >= 180 && red <= 215) cap++
+      if (Math.abs(v[i] - side * 0.065) > 0.0001 || red !== 248) continue
+      for (let j = 0; j < 5; j++) {
+        if (Math.abs(z - (0.0723 - 0.0074 * j)) < 0.0001) crosses[j].push(y)
+      }
+    }
+    assert.ok(sole > 50 && cap > 10)
+    const instep = [0.0325, 0.0363, 0.0401, 0.0444, 0.0484]
+    crosses.forEach((pair, j) => {
+      assert.equal(pair.length, 2)
+      assert.ok(Math.abs(pair[0] - pair[1]) > 0.0009)
+      assert.ok(Math.min(...pair) > instep[j] + 0.001)
+    })
+  }
+})
+
+test('上传鞋照按原图取色和检测系带，不套用同名样鞋细节', () => {
+  const shape = proportions(figureProfile({}, '女模'), {})
+  for (const id of [8, 9]) {
+    const c = measureCloth(decode(readFileSync('assets/c' + id + '.png')))
+    const item = { ...goods[id], photo: 'local' }
+    const mesh = tailor(shape, item, c)
+    assert.equal(mesh.texture, c.raw)
+    assert.deepEqual(mesh.vertices, tailor(shape, { ...item, asset: undefined }, c).vertices)
+    assert.ok(mesh.indices.length < garment(shape, id).indices.length)
+  }
 })
 
 test('各版型的布料坐标与顶点一一对应，背缝没有跨越整片花纹的三角形', () => {

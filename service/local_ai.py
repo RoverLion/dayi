@@ -22,7 +22,7 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 import numpy as np
 import openvino as ov
 import openvino_genai as genai
-from PIL import Image
+from PIL import Image, ImageFilter
 
 if __package__:
     from .identity import PortraitGuide, recover_detail
@@ -60,7 +60,8 @@ ITEMS = (
     "ivory chunky cable knit V neck cardigan with four brown buttons over white crewneck tee",
     "light blue oxford shirt", "burgundy crew neck wool sweater", "fine navy horizontal stripes on white cotton T-shirt, navy crew neck binding, short set-in sleeves, straight narrow stripes, natural cotton drape",
     "charcoal straight trousers", "light blue jeans", "brown pleated skirt", "khaki trousers",
-    "black loafers", "white sneakers", "burgundy handbag", "brown tote",
+    "black leather penny loafers", "white lace-up runners with grey suede toes and dark rubber outsoles",
+    "small burgundy trapezoid handbag with a single arched handle and curved flap", "brown leather tote with twin handles",
     "beige belted trench coat", "navy blazer", "black fitted dress", "sage green cotton sundress, straight square neckline, short puff sleeves with gathered cuffs, vertically gathered bodice, elastic shirred waist, continuous front panel, tiered ankle length flounced skirt",
 )
 SLOTS = {"上衣": "top", "外套": "coat", "下装": "bottoms", "鞋履": "shoes", "包袋": "bag", "连衣裙": "dress"}
@@ -109,6 +110,41 @@ def prompt_for(data):
             "soft light, plain warm grey background, fashion catalogue, 85mm lens")
 
 
+# studio.ts 在引导帧的透明度通道标注通过深度测试的鞋包，不传单品原图或屏幕坐标。
+ACCESSORIES = {"包袋": 249, "鞋履": 252}
+
+
+def recover_accessories(frame, guide, alpha, items):
+    """按当前机位的可见区域，恢复包口、提手、鞋带和鞋底结构。"""
+    if alpha is None:
+        return frame
+    w, h = guide.size
+    ratio = frame.width / w
+    for slot in sorted({item["slot"] for item in items} & ACCESSORIES.keys()):
+        tag = ACCESSORIES[slot]
+        mask = alpha.point([255 if code == tag else 0 for code in range(256)])
+        extent = mask.getbbox()
+        if not extent:
+            continue
+        x0, y0, x1, y1 = extent
+        box = (max(0, x0 - 12), max(0, y0 - 12), min(w, x1 + 12), min(h, y1 + 12))
+        dest = tuple(round(a * ratio) for a in box)
+        region = frame.crop(dest)
+        source = guide.crop(box).resize(region.size, Image.Resampling.LANCZOS)
+        coverage = mask.crop(box).resize(region.size, Image.Resampling.BILINEAR)
+        coverage = coverage.filter(ImageFilter.GaussianBlur(.62 * ratio))
+        # 仅匹配周围柔光，限制整图生成的异色侵入。衣裤和手指遮挡处保留本次成片。
+        blur = ImageFilter.GaussianBlur(4.5 * ratio)
+        delta = np.asarray(region.filter(blur), np.float32) - np.asarray(source.filter(blur), np.float32)
+        base = np.asarray(region, np.float32)
+        edge = source.filter(ImageFilter.GaussianBlur(.44 * ratio))
+        detail = np.asarray(edge, np.float32) + np.clip(delta, -20, 20) * .42
+        weight = np.asarray(coverage, np.float32)[..., None] * (.94 / 255)
+        pixels = base + (detail - base) * weight
+        frame.paste(Image.fromarray(np.rint(pixels).clip(0, 255).astype(np.uint8)), dest)
+    return frame
+
+
 def decode_input(data):
     required = {"guide", "yaw", "framing", "model", "items", "strength"}
     if not isinstance(data, dict) or set(data) - {"tilt", "regenerate", "personal"} != required:
@@ -139,6 +175,9 @@ def decode_input(data):
     with Image.open(io.BytesIO(payload), formats=["PNG"]) as img:
         if img.size != (640, 960) or img.mode not in ("RGB", "RGBA") or img.is_animated:
             raise ValueError()
+        if (img.mode == "RGBA" and any(item["slot"] in ACCESSORIES for item in data["items"])
+                and img.getchannel("A").getextrema()[0] < 255):
+            return img.copy()
         return img.convert("RGB")
 
 
@@ -252,6 +291,9 @@ class Studio:
         def publish(stage, count, total):
             self.active = (job, dict(stage=stage, step=count, total=total))
 
+        alpha = image.getchannel("A") if image.mode == "RGBA" else None
+        if alpha is not None:
+            image = image.convert("RGB")
         anchor = None
         if self.identity is not None:
             publish("identity", 0, steps)
@@ -284,6 +326,7 @@ class Studio:
         frame = Image.fromarray(out.data[0])
         if anchor is not None:
             frame = recover_detail(frame, anchor.reference, data)
+        frame = recover_accessories(frame, image, alpha, data["items"])
         if cancelled():
             return None
         frame.save(dest, "PNG", compress_level=2)

@@ -1,3 +1,4 @@
+import { bagBody, shoeColors } from './accessory.ts'
 import { createTee } from './tee.ts'
 import { torsoBlock } from './bodyBlock.ts'
 import { squareDress, squareNeck } from './sundress.ts'
@@ -823,13 +824,104 @@ function shapeShoulder(
   p.x += Math.sign(p.x) * cap * scale
 }
 
+// 包口以下独立测量宽高与横截面。提手的最高点与 pose.ts 中掌心的握持位置一致。
+function makeBag(builder: ReturnType<typeof meshBuilder>, f: Figure, g: Garment, c?: Cloth) {
+  const tote = patternOf(g) === '托特包'
+  const flap = !tote && !g.photo && g.asset === 10
+  const sample = c && bagBody(c.raw)
+  const start = sample?.start ?? 0.41
+  const color = sample?.tone ?? colors[g.color] ?? [114, 59, 42]
+  const x = f.reach + 0.014, z = 0.03
+  const w = tote ? 0.093 : 0.068
+  const height = c ? 2 * w * bound((1 - start) / c.aspect, 0.44, 1.05) : tote ? 0.126 : 0.08
+  const handleHeight = bound((2 * w * start) / (c?.aspect ?? 1), 0.043, 0.113)
+  const top = 0.432 - handleHeight
+  const rows: Section[] = []
+  const count = 58
+  // 顶底封口，前片与侧褶共用连续环。用邻行中值抑制抠图边缘的毛刺。
+  for (let i = 0; i <= count; i++) {
+    const t = i / count
+    const y = top - height * (1 - t)
+    let span = tote ? mix(0.8, 1, t) : 1 - 0.21 * t * t
+    if (c) {
+      const v = mix(0.966, start + 0.026, t)
+      const widths = [-0.02, 0, 0.02].map((d) => {
+        const row = c.at(v + d)
+        return row.right - row.left
+      })
+      span = bound(widths.sort((a, b) => a - b)[1], 0.55, 1)
+    }
+    const bevel = 1 - 0.046 * (t ** 26 + (1 - t) ** 26)
+    const depth = (tote ? 0.032 : 0.026) * (1 - 0.58 * t ** 1.55) * bevel
+    rows.push([y, w * span * bevel, depth, x, z])
+  }
+  rows.unshift([top - height - 0.001, 0, 0, x, z])
+  rows.push([top + 0.001, 0, 0, x, z])
+  const round = (v: number) => Math.sign(v) * Math.sqrt(Math.abs(v))
+  builder.loft(rows, color, (p, dx, dz, _a, _t, [rx, rz]) => {
+    const t = bound((top - p.y) / height, 0, 1)
+    const side = round(dx)
+    const gusset = bump(dz, 0.24) * smooth(0.94, 0.18, t)
+    p.x = x + side * rx * (1 - 0.078 * gusset)
+    p.z = z + round(dz) * rz
+    p.v = bound(start + (1 - start) * t, start + 0.009, 0.978)
+    p.u = 0.5 + (p.x - x) * 0.49 / w
+    p.paint = c ? smooth(0.04, 0.5, dz) * smooth(0, 0.45, rx / w) : 0
+    p.shade = 1 - 0.29 * gusset - 0.16 * t ** 26
+    if (flap && dz > 0) {
+      // 翻盖边线与正面单品照片的圆角重合，沿边压出皮面厚度和滚边阴影。
+      const d = Math.max(Math.abs((p.x - x) / w) - 0.48, 0) / 0.32
+      const edge = Math.hypot(d, Math.max(0, t - 0.34) / 0.225) - 1
+      p.z += 0.0026 * smooth(0.07, -0.05, edge) + 0.0008 * bump(edge + 0.06, 0.07)
+      p.shade *= 1 - 0.32 * bump(edge - 0.04, 0.085) + 0.17 * bump(edge + 0.06, 0.052)
+    }
+  }, 104, 0, 1)
+
+  // 沿弧线法截面扫出皮带，顶点连续穿过掌心。手提包一根，托特包前后各一根。
+  const radius = tote ? 0.0052 : 0.00215
+  const half = tote ? w * 0.42 : w * 0.626
+  const root = top + (flap ? 0.006 : -0.001)
+  for (const depth of tote ? [-0.012, 0.012] : [0]) {
+    const strap = Array.from({ length: 73 }, (_, i) => {
+      const angle = (i / 72 - 0.5) * pi
+      const s = Math.sin(angle), h = Math.cos(angle)
+      const length = Math.hypot(half * h, (0.432 - root) * s)
+      return Array.from({ length: 17 }, (_, j) => {
+        const b = j * pi / 8
+        const offset = radius * Math.cos(b)
+        return {
+          x: x + half * s + offset * (0.432 - root) * s / length,
+          y: root + (0.432 - root) * h + offset * half * h / length,
+          z: z + depth + Math.sin(b) * 0.00255,
+          u: 0, v: 0, paint: 0,
+          shade: 0.91 - 0.24 * Math.cos(b) ** 8,
+        }
+      })
+    })
+    builder.ribbon(strap, color)
+  }
+  if (flap) for (const sign of sides) {
+    const ring = Array.from({ length: 25 }, (_, i) => {
+      const a = pi * i / 12
+      return Array.from({ length: 11 }, (_, j) => {
+        const b = pi * j / 5
+        const r = 0.0031 + 0.00094 * Math.cos(b)
+        return {
+          x: x + sign * half + r * Math.sin(a), y: top + 0.003 + r * Math.cos(a),
+          z: z + 0.00094 * Math.sin(b), u: 0, v: 0, paint: 0, shade: 1,
+        }
+      })
+    })
+    builder.ribbon(ring, [209, 161, 80])
+  }
+}
+
 export function tailor(f: Figure, g: Garment, c?: Cloth, underCoat = false) {
   const builder = meshBuilder(g.slot, c?.raw)
   const { loft, oval, finish, size } = builder
   let sleeveOffset: number | undefined
-  const { sh, ch, cd, wa, wd, hip, hd, crotch, arm, leg, reach } = f
+  const { sh, ch, cd, wa, wd, hip, hd, crotch, arm, leg } = f
   const color = c?.tone ?? colors[g.color] ?? [137, 154, 140]
-  const dark = color.map((a) => a * 0.76)
   const pattern = patternOf(g)
   const { ease: gap } = garmentFit(f, g)
   const excess = bound((gap.chest - 10) / 16, -1, 1)
@@ -1838,12 +1930,22 @@ export function tailor(f: Figure, g: Garment, c?: Cloth, underCoat = false) {
     const sneaker = pattern === '运动鞋',
       boot = pattern === '短靴'
     const moccasin = !g.photo && g.asset === 8 && !sneaker && !boot
+    const runner = !g.photo && g.asset === 9 && sneaker
+    const sampled = g.photo && c ? shoeColors(c.raw, sneaker) : undefined
+    const laces = runner ? [248, 246, 241] : sampled?.laces
     for (const sign of sides) {
       const x = 0.065 * sign
-      const sole = sneaker ? [225, 225, 217] : [44, 43, 39]
+      const sole = sampled?.midsole ?? (sneaker ? [225, 225, 217] : [44, 43, 39])
       loft(
         [
           [0, 0.03, 0.078, x, 0.031],
+          ...(runner || sampled?.outsole
+            ? ([
+                [0.0041, 0.032, 0.08, x, 0.031],
+                [0.0044, 0.0318, 0.0797, x, 0.031],
+                [0.0049, 0.0322, 0.0802, x, 0.031],
+              ] as Section[])
+            : []),
           [0.006, 0.033, 0.08, x, 0.031],
           ...(moccasin
             ? ([
@@ -1861,8 +1963,19 @@ export function tailor(f: Figure, g: Garment, c?: Cloth, underCoat = false) {
           p.y += 0.003 * bump(z + 0.23, 0.34) * (1 - t) + 0.0018 * bump(z - 1, 0.2)
           p.x -= x * 0.004 * bump(z + 0.28, 0.35)
           p.shade = 0.77 + 0.19 * t
+          if (sampled?.outsole && t < 0.3) p.dye = sampled.outsole
+          if (runner) {
+            // 抬起橡胶前端包裹鞋头，浅色中底和深色抓地层各有一道独立的边沿。
+            const guard = bump(1 - z, 0.096)
+            const tread = Math.max(0, Math.cos(42 * z))
+            p.y += 0.0009 * tread * (1 - t) ** 4 + 0.0034 * guard * t
+            const rubber = smooth(0.335, 0.28, t - 0.022 * guard)
+            p.dye = [mix(242, 61, rubber), mix(240, 57, rubber), mix(232, 54, rubber)]
+            p.shade = 0.94 - 0.15 * bump(t - 0.3, 0.038) - 0.14 * tread * (1 - t)
+          }
           if (moccasin) p.shade *= 1 - 0.26 * bump(t - 0.7, 0.06) + 0.18 * bump(t - 0.79, 0.053)
         },
+        runner ? 128 : 48,
       )
       const shoe: Section[] = [
         [0.013, 0.032, 0.079, x, 0.031],
@@ -1881,13 +1994,32 @@ export function tailor(f: Figure, g: Garment, c?: Cloth, underCoat = false) {
         [0.065, 0.023, 0.031, x, -0.005],
       ]
       if (boot) shoe.push([0.095, 0.024, 0.03, x, -0.006], [0.14, 0.03, 0.036, x, -0.009])
-      loft(shoe, color, (p, x, z, a, t) => {
+      const sections: [number, number, number, number, number][] = []
+      const toeDrop = (z: number, t: number) => 0.009 * Math.max(z, 0) ** 2 * bump(t - 0.45, 0.37)
+      const upper: Surface = (p, x, z, a, t, [rx, rz]) => {
         const h = p.y
+        if (a === 0) sections.push([h, rx, rz, p.z - rz, t])
         printAt(p, c, z, Math.abs(x), 0.8 - 0.29 * t, 0.66)
-        p.paint *= 0.49 * Math.abs(x)
-        p.y -= 0.009 * Math.max(z, 0) ** 2 * bump(t - 0.45, 0.37)
+        p.paint *= sampled ? 0.72 : 0.49 * Math.abs(x)
+        if (sampled) p.dye = sampled.upper
+        p.y -= toeDrop(z, t)
         p.shade = 0.84 + 0.16 * t + 0.073 * bump(t - 0.24, 0.036) - 0.16 * bump(t - 0.21, 0.025)
         p.x -= x * 0.003 * bump(z + 0.22, 0.37)
+        if (runner) {
+          // 单品原图右脚分别取样网眼、浅灰绒面和后跟，避开另一只鞋和鞋底。
+          const cap = p.z - 0.095 + 0.039 * x * x
+          const heel = -p.z - 0.015 - 0.27 * (h - 0.03)
+          const panel = Math.max(cap, heel)
+          const suede = panel > 0
+          p.u = suede ? (cap > heel ? 0.45 + 0.12 * x : 0.923 + 0.018 * x) : 0.76 - 0.055 * z
+          p.v = suede ? (cap > heel ? 0.79 - 0.025 * z : 0.5 - 0.093 * t) : 0.56 - 0.11 * t
+          p.dye = suede ? [193, 187, 178] : [240, 239, 236]
+          p.paint = 0.54
+          const edge = bump(panel, 0.0023)
+          p.x += 0.0009 * x * edge
+          p.y += 0.0008 * edge * t
+          p.shade = 0.99 - 0.14 * edge - 0.08 * bump(h - 0.016, 0.0017)
+        }
         if (moccasin && z > 0.03) {
           // 鞋头围缝随鞋楦包覆，皮面在车线两边隆起。前掌弯折留下两条浅褶。
           const toe = bound((z - 0.03) / 0.26, 0, 1)
@@ -1900,79 +2032,97 @@ export function tailor(f: Figure, g: Garment, c?: Cloth, underCoat = false) {
           p.z += 0.0018 * z * piping
           p.shade *= 1 + 0.21 * piping - 0.24 * stitch + 0.046 * flex
         }
-      })
-      if (sneaker) {
-        for (let l = 0; l < 4; l++)
-          oval(x, 0.035 + l * 0.0031, 0.063 - l * 0.0075, 0.0175, 0.0016, 0.002, [248, 245, 234])
-      } else if (!boot) {
-        if (moccasin) {
-          // 横带按脚背的弧度包到鞋侧，扣件落在横带中央。
-          const saddle = Array.from({ length: 21 }, (_, i) => {
-            const u = (i - 10) / 10
-            return [-1, -0.9, -0.78, -0.62, 0, 0.62, 0.78, 0.9, 1].map((t) => ({
-              x: x + 0.027 * u,
-              y: 0.044 - 0.014 * u * u - 0.002 * t - 0.0018 * t ** 8,
-              z: 0.054 + 0.009 * t - 0.004 * u * u,
+      }
+      loft(shoe, color, upper, runner ? 80 : 48, 0, runner ? 435 : 139)
+      if (!laces && !moccasin) continue
+
+      // 从构建鞋面的同一组截面反解脚背高度，鞋带和横带沿脚背弯曲，避免落入鞋楦内部。
+      const instep = (offset: number, z: number) => {
+        let lastZ = Infinity,
+          lastY = 0
+        for (const [h, rx, rz, center, t] of sections) {
+          const depth = Math.sqrt(Math.max(0, 1 - (offset / rx) ** 2))
+          const here = center + rz * depth
+          const height = h - toeDrop(depth, t)
+          if (z >= here && lastZ > here && lastY > 0)
+            return mix(height, lastY, bound((z - here) / (lastZ - here), 0, 1))
+          lastZ = here
+          lastY = height
+        }
+        return lastY
+      }
+      if (laces) {
+        // 鞋舌两侧的系带片压住鞋面，鞋带从孔位穿出，交叉处交替叠放。
+        const eyelet = (i: number) => 0.012 + 0.00075 * i
+        const laceZ = (i: number) => 0.076 - 0.0074 * i
+        for (const side of sides) {
+          const panel = Array.from({ length: 7 }, (_, j) => {
+            const u = (j - 3) / 3
+            return Array.from({ length: 39 }, (_, k) => {
+              const row = 5.5 - k * (6 / 38)
+              const dx = side * eyelet(row) + 0.0042 * u
+              const z = laceZ(row)
+              const hole = bump(row - Math.round(row), 0.18) * bump(u, 0.32)
+              return {
+                x: x + dx,
+                y: instep(dx, z) + 0.0011 - 0.0014 * u ** 6 - 0.0004 * hole,
+                z,
+                u: 0,
+                v: 0,
+                paint: 0,
+                shade: 0.93 - 0.48 * hole - 0.09 * u ** 6,
+              }
+            })
+          })
+          builder.ribbon(panel, sampled?.upper ?? [235, 233, 228])
+        }
+        for (let row = 0; row < 5; row++)
+          for (const side of sides) {
+            const lace = Array.from({ length: 19 }, (_, j) => {
+              const u = j / 9 - 1
+              const index = row + (1 + side * u) * 0.5
+              const dx = u * eyelet(index)
+              const over = (row % 2 ? side : -side) > 0
+              return [-1, -0.73, 0, 0.73, 1].map((v) => {
+                const z = laceZ(index) + 0.00148 * v
+                const rise = 0.0019 + (over ? 0.0011 * bump(u, 0.39) : 0)
+                return {
+                  x: x + dx,
+                  y: instep(dx, z) + rise * (1 - u ** 8) - 0.00065 * v ** 4,
+                  z,
+                  u: 0,
+                  v: 0,
+                  paint: 0,
+                  shade: 0.995 - 0.24 * v ** 4 - 0.18 * u ** 8,
+                }
+              })
+            })
+            builder.ribbon(lace, laces)
+          }
+      } else {
+        // 便士乐福鞋用同色皮横带，横带中央的狭缝沿脚背向内凹陷。
+        const saddle = Array.from({ length: 37 }, (_, i) => {
+          const u = i / 18 - 1
+          const dx = 0.026 * u
+          return [-1, -0.9, -0.78, -0.4, -0.22, -0.13, 0, 0.13, 0.22, 0.4, 0.78, 0.9, 1].map((t) => {
+            const z = 0.054 + 0.009 * t - 0.004 * u * u
+            const slit = smooth(0.45, 0.31, Math.abs(u)) * smooth(0.22, 0.1, Math.abs(t))
+            return {
+              x: x + dx,
+              y: instep(dx, z) + 0.0024 - 0.003 * u ** 6 - 0.0023 * t ** 8 - 0.0018 * slit,
+              z,
               u: 0,
               v: 0,
               paint: 0,
-              shade: 0.97 - 0.22 * bump(Math.abs(t) - 0.78, 0.08),
-            }))
+              shade: 1.1 - 0.22 * bump(Math.abs(t) - 0.78, 0.08) - 0.87 * slit,
+            }
           })
-          builder.ribbon(saddle, color)
-        } else oval(x, 0.037, 0.053, 0.027, 0.004, 0.008, dark)
-        oval(x, moccasin ? 0.045 : 0.041, 0.054, 0.013, 0.0018, 0.002, [190, 151, 85])
-        for (const side of sides)
-          oval(
-            x + side * 0.012,
-            moccasin ? 0.042 : 0.04,
-            0.055,
-            0.003,
-            0.003,
-            0.003,
-            [185, 145, 77],
-          )
+        })
+        builder.ribbon(saddle, color)
       }
     }
   }
-  if (g.slot === '包袋') {
-    const h = pattern === '托特包' ? 0.142 : 0.097
-    const w = pattern === '托特包' ? 0.093 : 0.072
-    const top = 0.359,
-      x = reach + 0.014,
-      z = 0.03
-    loft(
-      [
-        [top - h, w * 0.85, 0.024, x, z],
-        [top - h + 0.006, w * 0.96, 0.031, x, z],
-        [top - 0.021, w, 0.03, x, z],
-        [top, w * 0.93, 0.019, x, z],
-      ],
-      color,
-      (p, dx, dz, a, t) => {
-        p.x = x + (p.x - x) * Math.pow(Math.max(0.02, Math.abs(dx)), -0.4)
-        printAt(p, c, dx, dz, 0.47 + 0.51 * (1 - t))
-        if (t > 0.95) p.shade = 0.77
-      },
-    )
-    for (const s of sides) {
-      for (const side of sides) {
-        const row: Section[] = []
-        for (let i = 0; i <= 15; i++) {
-          const a = (i * pi) / 30
-          row.push([
-            top - 0.009 + Math.sin(a) * 0.082,
-            0.004,
-            0.004,
-            x + side * 0.047 * Math.cos(a),
-            z + s * 0.013,
-          ])
-        }
-        loft(row, dark, undefined, 14)
-        oval(x + side * 0.046, top - 0.014, z + s * 0.025, 0.005, 0.005, 0.005, [192, 159, 99])
-      }
-    }
-  }
+  if (g.slot === '包袋') makeBag(builder, f, g, c)
   const mesh = finish()
   mesh.garment = g
   mesh.sleeveOffset = sleeveOffset
