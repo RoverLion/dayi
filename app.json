@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "搭衣",
+    "slug": "dayi-clothes",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "dayiclothes",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.dayi.clothes",
+      "infoPlist": {
+        "NSCameraUsageDescription": "拍摄单品或本人照片，用于本机衣柜与穿搭预览。",
+        "NSPhotoLibraryUsageDescription": "从相册选择单品和个人照片，仅在本机处理。"
+      }
+    },
+    "android": {
+      "package": "app.dayi.clothes",
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "从相册选择单品和个人照片，仅在本机处理。",
+          "cameraPermission": "拍摄单品或本人照片，用于本机衣柜与穿搭预览。",
+          "microphonePermission": false
+        }
+      ]
+    ],
+    "web": {
+      "bundler": "metro",
+      "name": "搭衣 · 私人穿搭手册"
+    },
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}
