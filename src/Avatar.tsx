@@ -389,7 +389,7 @@ export function Avatar({
           </View>
         </View>
       )}
-      <PortraitSettings model={person} />
+      {!model && <PortraitSettings model={person} />}
       <Text style={ui.h}>采集轮廓</Text>
       <Text style={ui.sub}>
         请用浅色纯背景、合身衣物的本人全身照。只保留轮廓宽度和色彩采样。模型用于观察比例，不能用于量体，尚未接入环拍训练。

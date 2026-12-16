@@ -18,7 +18,7 @@ npm run preview
 
 ## 开启本人脸模和 AI 棚拍
 
-以下命令均在仓库根目录执行。**仅使用本人脸模**时，运行 `npm run local:face` 下载检测器，刷新本机预览，在「试穿这套 → 体型设置 → 本人脸模」选择本人正面单人照。
+以下命令均在仓库根目录执行。**仅使用本人脸模**时，运行 `npm run local:face` 下载检测器，刷新本机预览，在「试穿这套 → 体型设置 → 本人脸模」选择本人正面单人照。男女模特各有默认脸型，照片只应用到选中的模特。单张照片能拟合脸型、五官和肤色，发型与侧脸轮廓仍受模板约束。
 
 **同时启用 AI 棚拍**时，使用 Windows PowerShell 并先安装 [uv](https://docs.astral.sh/uv/)。现有 npm 推理脚本使用 Windows 虚拟环境路径。
 
@@ -28,6 +28,8 @@ npm run preview
 npm run local:setup
 npm run local:ai
 ```
+
+可选运行 `npm run local:portrait` 安装约 340 MB 的 GFPGAN v1.4，重启 `npm run local:ai` 后生效。只增强预设模特的近正面，使用本人脸模时跳过。
 
 终端 B 启动网页。若上面的预览仍在运行，直接刷新页面即可。
 
@@ -49,7 +51,7 @@ npm run preview
 | 3D 试穿 | [src/studio.ts](src/studio.ts)、[src/human.ts](src/human.ts) · Expo GL、WebGL、GLSL、MakeHuman 网格、参数化服饰、高斯发丝和 [Blender 参考网格批量校准](docs/implementation.md#批量校准后颈) |
 | 网页后端 | [service/preview.mjs](service/preview.mjs)、[service/tryon.mjs](service/tryon.mjs) · Node.js 原生 HTTP，在本机 4178 端口提供静态页面和同源 API |
 | 本人脸模 | [service/face.mjs](service/face.mjs)、[src/faceFit.ts](src/faceFit.ts) · 浏览器内运行 MediaPipe Face Landmarker 和 WebAssembly |
-| 推理后端 | [service/local_ai.py](service/local_ai.py)、[service/identity.py](service/identity.py) · Python 3.12、OpenVINO GenAI 2026.5、LCM DreamShaper v7 INT8、NumPy、Pillow，在本机 4181 端口用 CPU 推理 |
+| 推理后端 | [service/local_ai.py](service/local_ai.py)、[service/identity.py](service/identity.py) · Python 3.12、OpenVINO GenAI 2026.5、LCM DreamShaper v7 INT8、可选 GFPGAN v1.4、NumPy、Pillow，在本机 4181 端口用 CPU 推理 |
 | 测试 | Node.js Test Runner、Playwright Core、Python unittest |
 
 ## 开发与验证

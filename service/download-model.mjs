@@ -5,12 +5,20 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const base = fileURLToPath(new URL('../.local-ai/dreamshaper/', import.meta.url))
-const files = JSON.parse(await readFile(new URL('./openvino-model.json', import.meta.url), 'utf8'))
-const origins = [
-  'https://modelscope.cn/models/OpenVINO/LCM_Dreamshaper_v7-int8-ov/resolve/master/',
-  'https://huggingface.co/OpenVINO/LCM_Dreamshaper_v7-int8-ov/resolve/main/',
-]
+const portrait = process.argv.includes('--portrait')
+const base = fileURLToPath(new URL(portrait ? '../.local-ai/' : '../.local-ai/dreamshaper/', import.meta.url))
+const files = portrait
+  ? [['gfpgan_1.4.onnx', 340299087, 'accc4757b26bdb89b32b4d3500d4f79c9dff97c1dd7c7104bf9dcb95e3311385']]
+  : JSON.parse(await readFile(new URL('./openvino-model.json', import.meta.url), 'utf8'))
+const origins = portrait
+  ? [
+      'https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/',
+      'https://huggingface.co/facefusion/models-3.0.0/resolve/main/',
+    ]
+  : [
+      'https://modelscope.cn/models/OpenVINO/LCM_Dreamshaper_v7-int8-ov/resolve/master/',
+      'https://huggingface.co/OpenVINO/LCM_Dreamshaper_v7-int8-ov/resolve/main/',
+    ]
 const block = 8 * 1024 * 1024
 async function verify(path, size, hash) {
   if ((await stat(path).catch(() => null))?.size !== size) return false
@@ -98,4 +106,4 @@ async function queue(tasks) {
   while (tasks.length) await load(tasks.shift())
 }
 await Promise.all([queue(large), queue(small), queue(small)])
-console.log('本机推理模型已安装')
+console.log(portrait ? '已核验 GFPGAN v1.4，重启本机推理服务后生效' : '本机推理模型已安装')

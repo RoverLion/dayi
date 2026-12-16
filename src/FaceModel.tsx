@@ -93,7 +93,7 @@ export function PortraitSettings({ model }: { model: Model }) {
       {face && (
         <Text accessibilityLiveRegion="polite" style={{ color: green }}>
           {face.mode === model
-            ? '已应用本人脸模 · ' + model
+            ? '已拟合本人脸模 · ' + model
             : '切换到' + face.mode + '可查看本人脸模'}
         </Text>
       )}

@@ -9,7 +9,8 @@ from unittest.mock import patch, Mock
 import numpy as np
 from PIL import Image
 from service.local_ai import CACHE_LIMIT, CACHE_TTL, PREFIX, Busy, Studio, cache_key, decode_input, prompt_for, settings
-from service.identity import SIZE, PortraitGuide, match_head_light, projection, reference_key
+from service.identity import (SIZE, FaceRestorer, PortraitGuide, match_head_light, portrait_prompt,
+                              projection, recover_detail, reference_key)
 
 
 def body():
@@ -58,6 +59,7 @@ class LocalInputTest(unittest.TestCase):
             self.assertNotEqual(key, reference_key(dict(data, **field)))
         guide = PortraitGuide.__new__(PortraitGuide)
         guide.views = OrderedDict()
+        guide.restorer = Mock(side_effect=lambda pixels, _: pixels)
         pipe = Mock()
         pipe.generate.return_value.data = np.full((1, 288, 288, 3), 132, np.uint8)
         image = decode_input(data)
@@ -68,6 +70,54 @@ class LocalInputTest(unittest.TestCase):
         self.assertIs(a, b)
         self.assertIsNot(a, guide.portrait(pipe, image, dict(data, yaw=180), lambda: False))
         self.assertEqual(pipe.generate.call_count, 2)
+
+        guide.restorer.assert_called_once()
+
+    def test_portrait_prompt(self):
+        self.assertIn("looking at camera", portrait_prompt(body()))
+        self.assertIn("side profile facing left", portrait_prompt(dict(body(), yaw=270)))
+        side = portrait_prompt(dict(body(), yaw=55, model="男模"))
+        self.assertIn("short dark hair", side)
+        self.assertIn("three quarter view facing right", side)
+        self.assertNotIn("looking at camera", side)
+
+    def test_optional_restorer(self):
+        path = Mock()
+        path.is_file.return_value = False
+        restorer = FaceRestorer(path)
+        face = np.full((SIZE, SIZE, 3), 83, np.uint8)
+        self.assertIs(restorer(face, body()), face)
+        restorer.model = Mock(return_value=[np.full((1, 3, 512, 512), .5, np.float32)])
+        for fields in [dict(personal=True), dict(yaw=75), dict(yaw=180), dict(tilt=-.36)]:
+            self.assertIs(restorer(face, dict(body(), **fields)), face)
+        restorer.model.assert_not_called()
+        fixed = restorer(face, body())
+        self.assertGreater(fixed[SIZE // 2, SIZE // 2, 0], 120)
+        np.testing.assert_array_equal(fixed[:40], face[:40])
+        self.assertEqual(restorer.model.call_args.args[0][0].shape, (1, 3, 512, 512))
+        restorer.model.side_effect = RuntimeError("模拟模型故障")
+        self.assertIs(restorer(face, body()), face)
+        self.assertIsNone(restorer.model)
+
+    def test_projected_detail(self):
+        ref = np.full((SIZE, SIZE, 3), 175, np.uint8)
+        ref[144:156, 106:126, :] = 38
+        for mode in ("full", "upper"):
+            for tilt in (-.36, .035, .36):
+                data = dict(body(), framing=mode, tilt=tilt)
+                w, h, *_ = settings(data)
+                for yaw in (0, 180):
+                    frame = Image.new("RGB", (w, h), (175, 175, 175))
+                    result = recover_detail(frame, Image.fromarray(ref), dict(data, yaw=yaw))
+                    self.assertEqual(result.width, w * (2 if mode == "full" else 1))
+                    cx, cy, scale = projection(data, *result.size)
+                    pixels = np.asarray(result)
+                    self.assertTrue((pixels[int(cy + .07 * scale):] == 175).all())
+                    self.assertTrue((pixels[:, :int(cx - .1 * scale)] == 175).all())
+                    if yaw == 0:
+                        self.assertLess(pixels[round(cy + .004 * scale), round(cx - .021 * scale), 0], 100)
+                    else:
+                        self.assertTrue((pixels == 175).all())
 
     def test_match_head_light(self):
         def portrait(rgb):
@@ -173,8 +223,9 @@ class LocalInputTest(unittest.TestCase):
         studio = Studio()
         studio.pipe = Mock()
         studio.identity = Mock()
+        studio.identity.constraint.return_value.reference = Image.new("RGB", (SIZE, SIZE), "gray")
         studio.pipe.generate.side_effect = [
-            Mock(data=np.full((1, 12, 8, 3), level, np.uint8)) for level in (125, 215)]
+            Mock(data=np.full((1, 96, 64, 3), level, np.uint8)) for level in (125, 215)]
 
         def run(**overrides):
             return studio.refine(dict(data, **overrides), image, lambda: False, "a", studio.generation)

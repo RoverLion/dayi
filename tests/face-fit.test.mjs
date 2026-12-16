@@ -73,6 +73,30 @@ test('倾斜正面照自动扶正，局部纹理保留双眼与唇色，边缘�
   assert.ok(Object.values(fit.shape).every(Number.isFinite))
 })
 
+test('倾斜照片的两个嘴角独立控制三维唇线，中央和对侧保持不变', () => {
+  const { points, raw } = fixture(0.16)
+  const raised = points.map((p, i) =>
+    i === 61
+      ? { ...p, x: p.x + (9 * Math.sin(0.16)) / raw.width, y: p.y - (9 * Math.cos(0.16)) / raw.height }
+      : p,
+  )
+  const neutral = fitPortrait(points, raw)
+  const lifted = fitPortrait(raised, raw)
+  assert.ok(lifted.shape.leftCorner > 0.001)
+  assert.equal(lifted.shape.rightCorner, neutral.shape.rightCorner)
+  const parts = JSON.parse(readFileSync('assets/figure/female.json', 'utf8'))
+  const figure = proportions(figureProfile({}, '女模'), {})
+  const load = (fit) => applyPortrait(humanMesh(parts, [], figure, '女模'), fit, '女模').parts[0].vertices
+  const a = load(neutral)
+  const b = load(lifted)
+  let moved = 0
+  for (let i = 0; i < a.length; i += stride) {
+    if (a[i] >= -0.001) assert.equal(a[i + 1], b[i + 1])
+    if (a[i] < -0.01 && b[i + 1] > a[i + 1] + 0.001) moved++
+  }
+  assert.ok(moved > 3)
+})
+
 test('人脸缺失、过小、倾斜、超出边界和起伏异常时给出中文提示', () => {
   const { points, raw } = fixture()
   const invalid = (index, value) => points.map((p, i) => (i !== index ? p : { ...p, ...value }))

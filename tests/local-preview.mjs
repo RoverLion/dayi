@@ -42,6 +42,29 @@ function changed(guide, result) {
   return false
 }
 
+// 固定全身正面、默认俯仰。局部亮度分位差同时检查眼唇细节和脸颊噪声。
+function checkFeatures({ width, height, channels, data }) {
+  const scale = (height * 0.88) / (1 - 0.355 * (0.424 * Math.sin(0.035) - 0.005 * Math.cos(0.035)))
+  const cx = width / 2 - 0.003 * scale
+  const cy = height / 2 - scale * (0.424 * Math.cos(0.035) + 0.005 * Math.sin(0.035))
+  const span = (x, y, w, h) => {
+    const values = []
+    for (let j = Math.round(cy + (y - h) * scale); j < cy + (y + h) * scale; j++)
+      for (let i = Math.round(cx + (x - w) * scale); i < cx + (x + w) * scale; i++) {
+        const k = (j * width + i) * channels
+        values.push(0.299 * data[k] + 0.587 * data[k + 1] + 0.114 * data[k + 2])
+      }
+    values.sort((a, b) => a - b)
+    return Math.round(values[Math.floor(values.length * 0.9)] - values[Math.floor(values.length * 0.1)])
+  }
+  const eyes = [-0.018, 0.018].map((x) => span(x, 0.003, 0.012, 0.007))
+  const lips = span(0, 0.043, 0.013, 0.007)
+  const cheek = span(-0.021, 0.024, 0.007, 0.008)
+  console.log('全身图双眼、嘴唇和脸颊的亮度跨度', eyes, lips, cheek)
+  assert.ok(Math.min(...eyes) > 65 && lips > 45, '全身图眼睛或唇线模糊')
+  assert.ok(cheek < 35, '脸颊噪声过高')
+}
+
 // 在同机位观察五官与前胸，避免复制整张成片也通过人物一致性检查。
 function compareOutfits(a, b, shape = false) {
   const difference = (x0, y0, w, h) => {
@@ -204,7 +227,7 @@ try {
     }
     const image = savePng('ai', view, result.image)
     const expected = mode === 'fast' ? (framing === 'upper' ? 384 : 448) : 512
-    assert.equal(image.width, expected)
+    assert.equal(image.width, expected * (framing === 'full' ? 2 : 1))
     if (previous) {
       assert.equal(result.cached, false, '手动重生不能直接返回首张图')
       assert.ok(changed(previous.image, image), '手动重生应改变实际成片像素')
@@ -241,6 +264,14 @@ try {
 
   await page.goto(origin, { waitUntil: 'networkidle' })
   const front = await capture('front', '试穿这套', 0, 'full')
+  await tap('下装')
+  const knit = await capture('knit-after', '穿上百褶半裙', 0, 'full', 'fast', [0, 6, 8])
+  const box = await page.locator('canvas').first().boundingBox()
+  await page.screenshot({ path: 'screenshots/knit-after.png', clip: box })
+  checkFeatures(knit.image)
+  await tap('穿上直筒西裤')
+  await waitForPhoto(front.url)
+  await tap('上衣')
   const upper = await capture('upper', '看上身', 0, 'upper')
   assert.ok(upper.body.guide !== front.body.guide, '上身机位需要重新取景')
   await capture('natural-upper', '自然棚拍', 0, 'upper', 'natural')

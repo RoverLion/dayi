@@ -19,6 +19,8 @@ export type FaceFit = {
     noseY: number
     lips: number
     lipY: number
+    leftCorner: number
+    rightCorner: number
   }
 }
 
@@ -33,6 +35,9 @@ const byte = (x: number) => Math.round(clamp(x, 0, 255))
 const size = 384
 const rows = 512
 const center = 391 / 2
+// 双眼间距在模型中约为身高的 3.66%。嘴角倾斜分配到几何，纹理只保留余下的唇线弧度。
+const eyeSpan = 0.0366
+const cornerWeight = (x: number) => smooth(0.04, 0.39, x) * smooth(0.72, 0.44, x)
 
 // 先在真实像素坐标中消除侧倾，再以双眼中心距离为单位测量，避免竖图被横向拉伸。
 export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
@@ -120,6 +125,7 @@ export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
   if (p[14].y - p[13].y > 0.14) throw Error('请自然闭嘴，避免大幅张口影响试穿效果')
 
   // 比例限制在当前头型可承受的范围内。面宽与眼距独立，避免鼻梁跟着双眼一起变宽。
+  const corner = (index: number) => clamp((mouth - p[index].y) * eyeSpan * 0.72, -0.0024, 0.0024)
   const shape = {
     width: clamp((faceWidth / faceHeight - 0.824) * 0.38, -0.062, 0.06),
     jaw: clamp((jawWidth / faceWidth - 0.78) * 0.43, -0.09, 0.095),
@@ -131,6 +137,8 @@ export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
     noseY: clamp((nose - 0.81) * 0.014, -0.0028, 0.0028),
     lips: clamp((lips - 0.835) * 0.6, -0.14, 0.15),
     lipY: clamp((mouth - 1.13) * 0.014, -0.0028, 0.0028),
+    leftCorner: corner(61),
+    rightCorner: corner(291),
   }
 
   // 以鼻翼外侧和颧骨之间的两个小区域估计肤色，压低左右来光差异。
@@ -201,8 +209,10 @@ export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
         (p[2].x + x * (nostrils / 0.54 - 1)) * wing +
         ((p[61].x + p[291].x) / 2 + x * (lips / 0.836 - 1)) * lip
       const luma = clamp(light / Math.max(1, mix(a, b, smooth(-0.63, 0.63, u))), 0.79, 1.28)
-      const sx = clamp(cx + u * dx - v * dy - 0.5, 0, width - 1.001)
-      const sy = clamp(cy + u * dy + v * dx - 0.5, 0, height - 1.001)
+      const lift = x < 0 ? shape.leftCorner : shape.rightCorner
+      const sampleY = v - (lift / eyeSpan) * cornerWeight(side) * lipBand
+      const sx = clamp(cx + u * dx - sampleY * dy - 0.5, 0, width - 1.001)
+      const sy = clamp(cy + u * dy + sampleY * dx - 0.5, 0, height - 1.001)
       const ix = Math.floor(sx),
         iy = Math.floor(sy)
       const i = (iy * width + ix) * 4,
@@ -275,7 +285,11 @@ export function applyPortrait(human: Human, fit: FaceFit, model: Model): Human {
         smooth(0, 0.009, side) *
         orbit
       v[i] += front * (x * (f.width * cheek + f.jaw * jaw + f.nose * nose + f.lips * mouth) + shift)
-      v[i + 1] -= front * (f.chin * chin + f.noseY * nose + f.lipY * mouth)
+      // 女模和男模的基础唇缝分别向下和向上弯曲。先消除模板偏移，再按本人左右嘴角校准。
+      const corner = (x < 0 ? f.leftCorner : f.rightCorner) + (male ? -0.00094 : 0.00128)
+      const lipBand = bell((y - lipY) / 0.009)
+      const line = f.lipY * smooth(0.026, 0.014, side) - corner * cornerWeight(side / eyeSpan)
+      v[i + 1] -= front * (f.chin * chin + f.noseY * nose + line * lipBand)
       v[i + 2] += front * (f.depth * nose + 0.004 * f.width * cheek)
     }
     for (let i = 0; i < v.length; i += stride) v[i + 3] = v[i + 4] = v[i + 5] = 0

@@ -3,7 +3,9 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { decode, encode } from 'fast-png'
-const useAI = process.env.DAYI_FACE_AI === '1'
+const male = process.argv.includes('--male')
+const model = male ? '男模' : '女模'
+const useAI = !male && process.env.DAYI_FACE_AI === '1'
 const port = 4299
 const server = spawn(process.execPath, ['service/preview.mjs'], {
   env: { ...process.env, PORT: String(port), DAYI_LOCAL_AI: useAI ? '1' : '0' },
@@ -59,7 +61,7 @@ try {
     await (await capture).setFiles(file)
     await page
       .getByText(
-        /已应用本人脸模|未找到清晰|请选择|请正对|请使用|请摆正|未就绪|识别不完整|多张人脸|请让|脸部占据|请换/,
+        /已拟合本人脸模|未找到清晰|请选择|请正对|请使用|请摆正|未就绪|识别不完整|多张人脸|请让|脸部占据|请换/,
       )
       .first()
       .waitFor()
@@ -75,7 +77,7 @@ try {
       await page
         .locator('canvas')
         .first()
-        .screenshot({ path: 'screenshots/face-' + name + '.png' }),
+        .screenshot({ path: 'screenshots/' + (male ? 'male-' : '') + 'face-' + name + '.png' }),
     )
     const values = []
     for (let y = Math.floor(pic.height * 0.11); y < pic.height * 0.275; y++)
@@ -85,6 +87,7 @@ try {
   }
   const delta = (a, b) => a.reduce((total, v, i) => total + Math.abs(v - b[i]), 0) / a.length
   await tap('试穿这套')
+  if (male) await tap('男模')
   await tap('看上身')
   const before = await frame('before')
   await tap('体型设置')
@@ -95,37 +98,46 @@ try {
   // 测试只裁切项目已有合成图集，文件留在浏览器内存里。
   const { width, height, data, channels } = decode(readFileSync('assets/figure/portrait.png'))
   const single = Buffer.alloc((width / 2) * height * channels)
-  for (let y = 0; y < height; y++)
-    single.set(
-      data.subarray(y * width * channels, (y + 0.5) * width * channels),
-      (y * width * channels) / 2,
-    )
+  const rowSize = (width * channels) / 2
+  for (let y = 0; y < height; y++) {
+    const start = (2 * y + Number(male)) * rowSize
+    single.set(data.subarray(start, start + rowSize), y * rowSize)
+  }
   await pickFace({
     name: 'sample.png',
     mimeType: 'image/png',
     buffer: Buffer.from(encode({ width: width / 2, height, channels, data: single })),
   })
 
-  await expectText('已应用本人脸模 · 女模')
+  await expectText('已拟合本人脸模 · ' + model)
   await tap('应用到试衣间')
   const after = await frame('applied')
+  if (male) {
+    await tap('女模')
+    await frame('other')
+    await tap('男模')
+    assert.ok(delta(after, await frame('return')) < 0.2)
+  }
   await tap('右转')
   await frame('three')
   await tap('侧面')
   await frame('profile')
   await tap('正面')
-  await tap('连衣裙')
-  await tap('穿上泡泡袖长裙')
-  const dress = await frame('dress')
+  if (male) await tap('穿上牛津纺衬衫')
+  else {
+    await tap('连衣裙')
+    await tap('穿上泡泡袖长裙')
+  }
+  const changed = await frame('changed')
   await tap('体型设置')
-  await expectText('已应用本人脸模 · 女模')
+  await expectText('已拟合本人脸模 · ' + model)
   await tap('移除脸模')
   await expectText('用本人照片生成脸模')
   await tap('应用到试衣间')
   const restored = await frame('removed')
-  console.log('面部亮度差值', delta(before, after), delta(after, dress), delta(before, restored))
+  console.log('面部亮度差值', delta(before, after), delta(after, changed), delta(before, restored))
   assert.ok(delta(before, after) > 0.9)
-  assert.ok(delta(after, dress) < delta(before, after))
+  assert.ok(delta(after, changed) < delta(before, after))
   assert.ok(delta(before, restored) < delta(before, after))
   if (useAI) {
     // 仅在真实推理回归之后使用它生成的另一张合成正脸，避免依赖私人照片。
@@ -143,7 +155,7 @@ try {
         encode({ width: 240, height: 240, channels: photo.channels, data: region }),
       ),
     })
-    await expectText('已应用本人脸模 · 女模')
+    await expectText('已拟合本人脸模 · 女模')
     const next = page.waitForResponse(
       (response) => {
         if (!response.url().endsWith('/api/local-refine') || !response.ok()) return false

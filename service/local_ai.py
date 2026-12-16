@@ -25,9 +25,9 @@ import openvino_genai as genai
 from PIL import Image
 
 if __package__:
-    from .identity import PortraitGuide
+    from .identity import PortraitGuide, recover_detail
 else:
-    from identity import PortraitGuide
+    from identity import PortraitGuide, recover_detail
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = "LCM_Dreamshaper_v7-int8-ov"
@@ -281,7 +281,12 @@ class Studio:
             return None
         publish("finishing", steps, steps)
         dest = io.BytesIO()
-        Image.fromarray(out.data[0]).save(dest, "PNG", compress_level=2)
+        frame = Image.fromarray(out.data[0])
+        if anchor is not None:
+            frame = recover_detail(frame, anchor.reference, data)
+        if cancelled():
+            return None
+        frame.save(dest, "PNG", compress_level=2)
         return PREFIX + base64.b64encode(dest.getvalue()).decode("ascii")
 
 
@@ -314,7 +319,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, self.server.studio.progress(match[1]))
         if not self.local() or self.path != "/health":
             return self.reply(404, {})
-        self.reply(200, {"status": self.server.studio.status, "model": MODEL, "device": "CPU"})
+        self.reply(200, {"status": self.server.studio.status, "model": MODEL, "device": "CPU",
+                                 "portrait": "GFPGAN v1.4" if self.server.studio.identity is not None
+                                 and self.server.studio.identity.restorer.model is not None else None})
 
     def cancelled(self):
         # 代理只发一次请求，读完请求体后有可读信号表示连接已关闭或请求异常。
