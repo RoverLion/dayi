@@ -16,6 +16,12 @@ export type FaceFit = {
     eye: number
     nose: number
     depth: number
+    bridge: number
+    cheek: number
+    lipDepth: number
+    chinDepth: number
+    chinWidth: number
+    eyeSlope: number
     noseY: number
     lips: number
     lipY: number
@@ -38,6 +44,69 @@ const center = 391 / 2
 // 双眼间距在模型中约为身高的 3.66%。嘴角倾斜分配到几何，纹理只保留余下的唇线弧度。
 const eyeSpan = 0.0366
 const cornerWeight = (x: number) => smooth(0.04, 0.39, x) * smooth(0.72, 0.44, x)
+
+// 双眼与下颌两侧之间的相对纵深用于去掉小幅偏航和俯仰。只保留形变系数，不保留点云。
+function facialRelief(p: Landmark[], width: number, jaw: number, mouth: number) {
+  const mid = (a: number, b: number, k: keyof Landmark) => (p[a][k] + p[b][k]) / 2
+  const span = mid(172, 397, 'y') - mid(234, 454, 'y')
+  const pitch = clamp(
+    (mid(172, 397, 'z') - mid(234, 454, 'z')) / Math.max(span, 0.4) + 0.118,
+    -0.16,
+    0.16,
+  )
+  const left = mix(mid(33, 133, 'z'), p[468].z, 0.8)
+  const right = mix(mid(263, 362, 'z'), p[473].z, 0.8)
+  const centerZ = (left + right) / 2
+  const nose = p[2].y
+  const localDepth = ({ x, y, z }: Landmark) => z - centerZ - x * (right - left) - y * pitch
+
+  // 用眼距为单位，从两侧对称邻域提取相对深度。虹膜十点只用于找眼轴，不计入皮肤表面。
+  // 参照值取自内置男女正脸的平均检测结果。局部置信不足时沿用基础头型。
+  function depth(u: number, v: number, rx: number, ry: number, reference: number) {
+    let total = 0,
+      weights = 0
+    for (let i = 0; i < 468; i++) {
+      const { x, y } = p[i]
+      const d = ((Math.abs(x) - u) / rx) ** 2 + ((y - v) / ry) ** 2
+      if (d > 4) continue
+      const local = localDepth(p[i])
+      if (Math.abs(local) > 1.6) continue
+      const w = Math.exp(-d)
+      total += local * w
+      weights += w
+    }
+    return weights > 1.5 ? reference - total / weights : 0
+  }
+
+  const wing = (localDepth(p[98]) + localDepth(p[327])) / 2 - localDepth(p[1])
+  const chinSpan = (p[379].x - p[150].x + p[400].x - p[176].x) / (2 * jaw)
+  const dense = chinSpan > 0.25 && chinSpan < 0.9 && p[199].y > mouth
+  const root = depth(0, nose * 0.24, 0.14, 0.16, -0.32)
+  const bridge = depth(0, nose * 0.42, 0.13, 0.12, -0.415)
+  const tip = depth(0, nose * 0.8, 0.11, 0.11, -0.458)
+  const upper = depth(0.314 * width, nose * 0.54, 0.17, 0.18, 0.032)
+  const lower = depth(0.29 * width, nose * 0.86, 0.17, 0.2, 0.04)
+  const lips = depth(0, mouth, 0.17, 0.14, -0.09)
+  const chin = depth(0, mix(mouth, p[152].y, 0.73), 0.16, 0.16, 0.13)
+  const slant = mid(133, 362, 'y') - mid(33, 263, 'y')
+  // 模型正面与检测器的深度轴相反。颏唇共用一部分位移，保留唇下沟和下巴之间的台阶。
+  const lift = (value: number, limit: number) =>
+    dense ? clamp(value * eyeSpan * 0.63, -limit, limit) : 0
+  return {
+    depth: dense
+      ? lift(mix(wing - 0.405, tip, 0.54), 0.00265)
+      : clamp((mid(98, 327, 'z') - p[1].z - 0.19) * 0.016, -0.0028, 0.003),
+    bridge: lift(mix(root, bridge, 0.55), 0.0018),
+    cheek: lift(mix(upper, lower, 0.41), 0.0022),
+    lipDepth: lift(lips, 0.0016),
+    chinDepth: lift(chin - lips, 0.0014),
+    chinWidth: dense ? clamp((chinSpan - 0.55) * 0.78, -0.072, 0.072) : 0,
+    eyeSlope: lift((slant - 0.067) * 0.62, 0.0011),
+  }
+}
+
+const eyeSlopeWeight = (side: number) =>
+  clamp((side - 0.0183) / 0.009, -1, 1) * smooth(0.005, 0.013, side) * smooth(0.037, 0.028, side)
 
 // 先在真实像素坐标中消除侧倾，再以双眼中心距离为单位测量，避免竖图被横向拉伸。
 export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
@@ -79,6 +148,8 @@ export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
     y: ((y - cy) * dx - (x - cx) * dy) / (span * span),
     z: z / span,
   }))
+  if (p.some((q) => !Number.isFinite(q.x + q.y + q.z)))
+    throw Error('五官识别不完整，请换一张清晰的正面照')
   const across = (a: number, b: number) => p[b].x - p[a].x
   const faceWidth = across(234, 454)
   const faceHeight = p[152].y - p[10].y
@@ -133,7 +204,7 @@ export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
     spacing: clamp((2.225 / faceWidth - 1) * 0.56, -0.09, 0.09),
     eye: clamp((eyeWidth - 0.44) * 0.82, -0.08, 0.09),
     nose: clamp((nostrils - 0.53) * 0.86, -0.16, 0.16),
-    depth: clamp(((p[98].z + p[327].z) / 2 - p[1].z - 0.19) * 0.016, -0.0028, 0.003),
+    ...facialRelief(p, faceWidth, jawWidth, mouth),
     noseY: clamp((nose - 0.81) * 0.014, -0.0028, 0.0028),
     lips: clamp((lips - 0.835) * 0.6, -0.14, 0.15),
     lipY: clamp((mouth - 1.13) * 0.014, -0.0028, 0.0028),
@@ -210,7 +281,8 @@ export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
         ((p[61].x + p[291].x) / 2 + x * (lips / 0.836 - 1)) * lip
       const luma = clamp(light / Math.max(1, mix(a, b, smooth(-0.63, 0.63, u))), 0.79, 1.28)
       const lift = x < 0 ? shape.leftCorner : shape.rightCorner
-      const sampleY = v - (lift / eyeSpan) * cornerWeight(side) * lipBand
+      const lid = shape.eyeSlope * eyeSlopeWeight(side * eyeSpan) * eyeBand
+      const sampleY = v - (lift * cornerWeight(side) * lipBand + lid) / eyeSpan
       const sx = clamp(cx + u * dx - sampleY * dy - 0.5, 0, width - 1.001)
       const sy = clamp(cy + u * dy + sampleY * dx - 0.5, 0, height - 1.001)
       const ix = Math.floor(sx),
@@ -275,7 +347,8 @@ export function applyPortrait(human: Human, fit: FaceFit, model: Model): Human {
       const front = smooth(0.002, 0.035, z) * smooth(0.864, 0.879, y) * smooth(0.979, 0.955, y)
       const jaw = bell((y - 0.891) / 0.018) * smooth(0.01, 0.03, side)
       const cheek = bell((y - 0.913) / 0.035) * smooth(0.017, 0.033, side)
-      const orbit = smooth(0.021, 0.009, Math.abs(y - eyeY)) * smooth(0.037, 0.028, side)
+      const eyeBand = smooth(0.021, 0.009, Math.abs(y - eyeY))
+      const orbit = eyeBand * smooth(0.037, 0.028, side)
       const nose = bell(x / 0.012) * bell((y - 0.904) / 0.01)
       const mouth = bell(x / 0.019) * bell((y - lipY) / 0.009)
       const chin = bell((y - 0.872) / 0.011) * bell(x / 0.024)
@@ -284,13 +357,28 @@ export function applyPortrait(human: Human, fit: FaceFit, model: Model): Human {
         (0.0183 * f.spacing + (side - 0.0183) * f.eye) *
         smooth(0, 0.009, side) *
         orbit
-      v[i] += front * (x * (f.width * cheek + f.jaw * jaw + f.nose * nose + f.lips * mouth) + shift)
+      const lowerJaw = bell((y - 0.88) / 0.009) * bell((side - 0.017) / 0.012)
+      const breadth =
+        f.width * cheek + f.jaw * jaw + f.nose * nose + f.lips * mouth + f.chinWidth * lowerJaw
+      v[i] += front * (x * breadth + shift)
       // 女模和男模的基础唇缝分别向下和向上弯曲。先消除模板偏移，再按本人左右嘴角校准。
       const corner = (x < 0 ? f.leftCorner : f.rightCorner) + (male ? -0.00094 : 0.00128)
       const lipBand = bell((y - lipY) / 0.009)
       const line = f.lipY * smooth(0.026, 0.014, side) - corner * cornerWeight(side / eyeSpan)
-      v[i + 1] -= front * (f.chin * chin + f.noseY * nose + line * lipBand)
-      v[i + 2] += front * (f.depth * nose + 0.004 * f.width * cheek)
+      const lid = f.eyeSlope * eyeSlopeWeight(side) * eyeBand
+      v[i + 1] -= front * (f.chin * chin + f.noseY * nose + line * lipBand - lid)
+      // 在原头模空间里分区位移，眼球、眉睫和皮肤共用同一组连续权重。
+      const bridge = bell(x / 0.008) * bell((y - 0.92) / 0.012)
+      const malar = bell((side - 0.024) / 0.012) * bell((y - 0.909) / 0.014)
+      const lowerFace = bell(x / 0.022) * bell((y - lipY + 0.005) / 0.018)
+      v[i + 2] +=
+        front *
+        (f.depth * nose +
+          0.004 * f.width * cheek +
+          f.bridge * bridge +
+          f.cheek * malar +
+          f.lipDepth * lowerFace +
+          f.chinDepth * chin)
     }
     for (let i = 0; i < v.length; i += stride) v[i + 3] = v[i + 4] = v[i + 5] = 0
     calculateNormals(v, mesh.indices)

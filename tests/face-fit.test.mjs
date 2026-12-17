@@ -149,3 +149,116 @@ for (const mode of ['女模', '男模', '白模', '男性白模']) {
     }
   })
 }
+
+// 以人工标定的对称点簇模拟局部深度。两张测试图的所有纹理像素和正面坐标均可保持相同。
+function reliefFixture({ relief = 0, angle = 0, contour = 0, tilt = false } = {}) {
+  const { points, raw } = fixture()
+  const at = (x, y, z) => ({
+    x: (214 + 123 * x) / raw.width,
+    y: (240 + 123 * y) / raw.height,
+    z: (z * 123) / raw.width,
+  })
+  const pair = (a, b, x, y, z) => {
+    points[a] = at(-x, y, z)
+    points[b] = at(x, y, z)
+  }
+  pair(234, 454, 1.16, 0.24, 1.03)
+  pair(172, 397, 0.84, 1.21, 0.915)
+  pair(150, 379, 0.59 + contour, 1.56, 0.62)
+  pair(176, 400, 0.33 + contour, 1.75, 0.4)
+  pair(33, 263, 0.76, -0.033 - angle, 0.08)
+  pair(133, 362, 0.23, 0.033 + angle, -0.01)
+  pair(98, 327, 0.31, 0.72, -0.1)
+  pair(118, 347, 0.72, 0.37, 0.03 - relief)
+  pair(50, 280, 0.73, 0.47, 0.02 - relief)
+  pair(205, 425, 0.64, 0.61, 0.04 - relief)
+  pair(101, 330, 0.66, 0.71, 0.05 - relief)
+  points[1] = at(0, 0.64, -0.5)
+  points[6] = at(0, 0.15, -0.32 - relief)
+  points[197] = at(0, 0.24, -0.39 - relief)
+  points[195] = at(0, 0.33, -0.41 - relief)
+  points[5] = at(0, 0.41, -0.45 - relief)
+  points[13] = points[14] = at(0, 1.12, -0.09)
+  points[152] = at(0, 1.81, 0.31)
+  points[199] = at(0, 1.61, 0.11 - relief)
+  points[200] = at(0, 1.51, 0.12 - relief)
+  points[175] = at(0, 1.68, 0.16 - relief)
+  // 避免未参与测试的占位点在鼻根堆积。
+  for (let i = 0; i < 468; i++)
+    if (points[i].x === 214 / raw.width && points[i].y === 240 / raw.height)
+      points[i] = at(0, -0.7, -0.36)
+  if (tilt) {
+    for (const p of new Set(points)) p.z += 0.11 + 0.08 * p.x + 0.06 * p.y * raw.height / raw.width
+  }
+  return fitPortrait(points, raw)
+}
+
+test('消除整体深度偏移和轻微姿态的影响，保留局部起伏', () => {
+  const a = reliefFixture({ relief: 0.04 }).shape
+  const b = reliefFixture({ relief: 0.04, tilt: true }).shape
+  for (const key of ['bridge', 'depth', 'cheek', 'lipDepth', 'chinDepth'])
+    assert.ok(Math.abs(a[key] - b[key]) < 1e-8, key + ' 受整体姿态影响')
+})
+
+test('正面与纹理相同，局部深度仍会改变男女模型的侧脸和斜侧颊', () => {
+  const a = reliefFixture()
+  const b = reliefFixture({ relief: 0.095 })
+  assert.deepEqual(a.texture.data, b.texture.data)
+  for (const key of ['bridge', 'cheek', 'chinDepth'])
+    assert.ok(b.shape[key] - a.shape[key] > 0.001, key + ' 的局部深度未响应')
+  for (const mode of ['女模', '男模']) {
+    const asset = mode === '男模' ? 'male' : 'female'
+    const parts = JSON.parse(readFileSync('assets/figure/' + asset + '.json', 'utf8'))
+    const figure = proportions(figureProfile({}, mode), {})
+    const skin = (fit) =>
+      applyPortrait(humanMesh(parts, [], figure, mode), fit, mode).parts[0].vertices
+    const before = skin(a)
+    const after = skin(b)
+    const patches = [0, 0, 0, 0]
+    for (let i = 0; i < before.length; i += stride) {
+      assert.equal(before[i], after[i])
+      assert.equal(before[i + 1], after[i + 1])
+      const x = before[i],
+        y = before[i + 1] + 0.5
+      const dz = after[i + 2] - before[i + 2]
+      assert.ok(Math.abs(dz) < 0.003)
+      if (dz < 0.0006) continue
+      if (Math.abs(x) < 0.006 && Math.abs(y - 0.92) < 0.007) patches[0]++
+      if (Math.abs(x) < 0.01 && y < 0.879) patches[1]++
+      if (Math.abs(x) > 0.018 && Math.abs(y - 0.909) < 0.01) patches[x < 0 ? 2 : 3]++
+    }
+    assert.ok(patches.every((n) => n > 2), mode + ' 鼻梁、颏尖和双颊网格 ' + patches)
+  }
+})
+
+test('下颌和眼尾单独拟合，眼球、睫毛和上下睑同步且无突变', () => {
+  const a = reliefFixture()
+  const b = reliefFixture({ angle: 0.035, contour: 0.067 })
+  assert.ok(b.shape.eyeSlope > 0.0007)
+  assert.ok(b.shape.chinWidth > 0.05)
+  const parts = JSON.parse(readFileSync('assets/figure/female.json', 'utf8'))
+  const figure = proportions(figureProfile({}, '女模'), {})
+  const model = (fit) => applyPortrait(humanMesh(parts, [], figure, '女模'), fit, '女模').parts
+  const before = model(a),
+    after = model(b)
+  for (const part of [0, 1, 3]) {
+    const v = before[part].vertices,
+      w = after[part].vertices
+    let raised = 0,
+      lowered = 0,
+      widened = 0
+    for (let i = 0; i < v.length; i += stride) {
+      const side = Math.abs(v[i]),
+        y = v[i + 1] + 0.5
+      const dy = w[i + 1] - v[i + 1]
+      if (Math.abs(y - 0.93) < 0.007) {
+        assert.ok(Math.abs(dy) < 0.0012)
+        if (side > 0.023 && dy > 0.00015) raised++
+        if (side < 0.014 && dy < -0.00015) lowered++
+      }
+      if (y < 0.883 && Math.abs(w[i]) > side + 0.0004) widened++
+    }
+    assert.ok(raised && lowered, before[part].slot + '眼尾与眼角未同步')
+    if (part === 0) assert.ok(widened > 4)
+  }
+})

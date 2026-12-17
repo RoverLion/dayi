@@ -47,9 +47,9 @@ import {
 } from './src/ui'
 import { Import } from './src/Import'
 import { Story } from './src/Look'
-import { FaceContext } from './src/FaceModel'
+import { FaceContext, PortraitSettings } from './src/FaceModel'
 import { clearStudioCache } from './src/StudioPhoto'
-import { FittingRoom, type FittingCamera } from './src/FittingRoom'
+import { FittingRoom, Viewer, type FittingCamera } from './src/FittingRoom'
 import { dress } from './src/fitting'
 import { Wordmark, Daisy } from './src/Brand'
 import { Avatar, BodyForm, measureSummary } from './src/Avatar'
@@ -82,6 +82,7 @@ type Page =
   | '灵感'
   | '试穿'
   | '模特'
+  | '脸模'
   | '档案'
   | '收藏'
   | '删除'
@@ -139,8 +140,8 @@ export default function App() {
   )
 }
 function Main() {
-  const [face, setFace] = useState<React.ContextType<typeof FaceContext>['face']>()
-  const session = React.useMemo(() => ({ face, setFace }), [face])
+  const [faces, setFaces] = useState<React.ContextType<typeof FaceContext>['faces']>({})
+  const session = React.useMemo(() => ({ faces, setFaces }), [faces])
   const { width } = useWindowDimensions(),
     wide = width >= 840
   const [stack, nav] = useState<Frame[]>([{ page: '今日' }]),
@@ -529,6 +530,23 @@ function Main() {
         </>
       )
     }
+    if (page === '脸模')
+      return (
+        <>
+          <Title text="照片建脸" back={pop} extra={<Link text="完成" on={pop} />} />
+          <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 35 : 12 }}>
+            <View style={wide ? { flex: 1.12 } : null}>
+              <Viewer inspect {...{ model, setModel, data, wide }} look={fitted} active="上衣" />
+            </View>
+            <View style={[wide && ui.flex, { gap: 12 }]}>
+              <PortraitSettings model={model} />
+              <Text style={ui.sub}>
+                拖动查看侧脸。切到白模可检查五官轮廓，切回男模或女模查看肤色。单张正面照无法还原完整侧脸和发型。
+              </Text>
+            </View>
+          </View>
+        </>
+      )
     if (page === '试穿') {
       const isSaved = data.saved.some((s) => keyOf(resolve(s)) === keyOf(fitted))
       return (
@@ -543,6 +561,7 @@ function Main() {
           change={(items) => setFitIds(items.map((t) => t.id))}
           upload={() => open('添加')}
           settings={() => open('模特')}
+          portrait={() => open('脸模')}
           saved={isSaved}
           save={() => {
             write({
@@ -861,7 +880,7 @@ function Main() {
             on={() => {
               if (g) remove(g)
               else {
-                setFace(undefined)
+                setFaces({})
                 void clearStudioCache().catch(() => toast('资料已清除，未能确认本机 AI 缓存已清除'))
                 write(empty())
                 pin([])
@@ -988,7 +1007,9 @@ function Main() {
           paddingBottom: 35,
           width: '100%',
           maxWidth:
-            wide && (home || page === '衣柜' || page === '试穿' || page === '模特') ? 1110 : 660,
+            wide && (home || page === '衣柜' || page === '试穿' || page === '模特' || page === '脸模')
+              ? 1110
+              : 660,
           alignSelf: 'center',
         }}
         keyboardShouldPersistTaps="handled"

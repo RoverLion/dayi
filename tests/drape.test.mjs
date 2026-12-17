@@ -382,6 +382,43 @@ test('短袖下摆有自然垂坠，最后一行条纹沿裁片完整闭合', ()
   assert.ok(Math.max(...row) - Math.min(...row) < 0.0001)
 })
 
+test('丰满预设给上臂和前臂分别放量，泡泡袖保持蓬松，长袖腕口贴近腕骨', () => {
+  // 沿同一裁片行分别量横宽和纵深，排除双臂外移和左右站姿差异。
+  function span({ vertices: v, clothUV: uv, sleeveOffset }, height, side, axis) {
+    let lo = Infinity,
+      hi = -Infinity
+    for (let i = sleeveOffset; i < v.length; i += stride) {
+      if (v[i] * side <= 0 || Math.abs(uv[(i / stride) * 3 + 1] - height) > 0.004) continue
+      lo = Math.min(lo, v[i + axis])
+      hi = Math.max(hi, v[i + axis])
+    }
+    assert.ok(hi > lo)
+    return hi - lo
+  }
+  for (const [mode, full] of [
+    ['女模', { 肩宽: '43', 胸围: '106', 腰围: '93', 臀围: '112' }],
+    ['男模', { 肩宽: '48', 胸围: '115', 腰围: '104', 臀围: '119' }],
+  ]) {
+    const figures = [{}, full].map((p) => proportions(figureProfile(p, mode), {}))
+    for (const id of [0, 1, 3, 12, 15]) {
+      const [before, after] = figures.map((f) => garment(f, id))
+      for (const side of [-1, 1]) {
+        for (const axis of [0, 2]) {
+          const size = (m, y) => span(m, y, side, axis)
+          const gain = (y) => size(after, y) / size(before, y)
+          const upper = gain(0.709)
+          assert.ok(upper > 1.045 && upper < 1.29, mode + goods[id].name + ' 上臂 ' + upper)
+          if (id === 15) assert.ok(size(after, 0.737) > size(after, 0.686) * 1.08)
+          if (id === 3 || id === 15) continue
+          const forearm = gain(0.581)
+          assert.ok(forearm > 1.025 && forearm < upper, mode + goods[id].name + ' 前臂 ' + forearm)
+          assert.ok(Math.abs(gain(0.489) - 1) < 0.02)
+        }
+      }
+    }
+  }
+})
+
 test('衬衫和针织袖口贴近腕骨，腰节收量，侧颈翻领靠近前片', () => {
   for (const mode of ['男模', '女模']) {
     const shape = proportions(figureProfile({}, mode), {})

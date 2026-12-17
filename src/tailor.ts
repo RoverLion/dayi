@@ -1,6 +1,6 @@
 import { bagBody, shoeColors } from './accessory.ts'
 import { createTee } from './tee.ts'
-import { torsoBlock } from './bodyBlock.ts'
+import { armVolume, torsoBlock } from './bodyBlock.ts'
 import { squareDress, squareNeck } from './sundress.ts'
 import { neckCenter, neckRadius } from './neck.ts'
 import type { Garment } from './engine'
@@ -261,6 +261,7 @@ export function proportions(profile: Profile, scans: Scans) {
 export type Figure = ReturnType<typeof proportions>
 export function whiteModel(f: Figure) {
   const { loft, oval, finish } = meshBuilder('白模')
+  const volumeAt = armVolume(f)
   const { sh, ch, cd, wa, wd, hip, hd, crotch, arm, leg, reach } = f
   loft(
     [
@@ -316,7 +317,10 @@ export function whiteModel(f: Figure) {
   )
   for (const sign of sides) {
     oval(0.043 * sign, 0.917, -0.003, 0.006, 0.013, 0.008, clay)
-    const armRow = (y: number, w: number, d: number, z = 0): Section => [y, w, d, arm(y) * sign, z]
+    const armRow = (y: number, w: number, d: number, z = 0): Section => {
+      const scale = 1 + volumeAt(y)
+      return [y, w * scale, d * scale, arm(y) * sign, z]
+    }
     loft(
       [
         armRow(0.475, 0.013, 0.015, 0.014),
@@ -1486,6 +1490,13 @@ export function tailor(f: Figure, g: Garment, c?: Cloth, underCoat = false) {
       sleeveOffset = size()
       const cuff = block?.cuff ?? (short ? 0.682 : 0.478)
       const ext = coat ? 0.005 : 0
+      // 沿真实手臂的同一条曲线追加半径。宽松外套和泡泡袖先消耗部分余量，腕骨处逐渐收拢。
+      const volumeAt = armVolume(f)
+      const room = (y: number) => {
+        const radius = mix(0.021 + 0.002 * frame, 0.023 + 0.003 * frame, smooth(0.605, 0.684, y))
+        const ease = coat ? 0.74 : gathered ? 1 - 0.38 * smooth(cuff, 0.742, y) : 1
+        return radius * Math.max(0, volumeAt(y)) * ease * smooth(0.489, 0.532, y)
+      }
       for (const sign of sides) {
         const match = stripes ? cut?.alignStripes(sign, hem, cuff) : undefined
         let sleeveRow = -1
@@ -1497,22 +1508,25 @@ export function tailor(f: Figure, g: Garment, c?: Cloth, underCoat = false) {
             ? 1 - (0.063 - 0.045 * frame) - (0.105 - 0.051 * frame) * bump(y - 0.718, 0.062)
             : 1
           const fit = block
-            ? (0.776 + 0.091 * frame) *
-              (1 - 0.089 * bump(y - 0.775, 0.029)) *
-              (1 + block.cuffEase * bound((0.777 - y) / 0.061, 0, 1))
+            ? (0.776 + 0.091 * frame) * (1 - 0.089 * bump(y - 0.775, 0.029))
             : scale * (1 - wrist * (knit ? 0.071 : 0.158))
           const ridge = top ? bound((y - 0.753) / 0.054, 0, 1) : 0
+          // 短袖的前后片原本留有较深的活动量，额外放量以横向为主，袖口随手臂向外移。
+          const extra = room(y)
+          const teeShift = tee
+            ? (0.001 * smooth(0.764, 0.731, y) + extra * 0.19) * (1 - 0.7 * frame)
+            : 0
           return [
             y,
-            w * 0.936 * fit + ext,
-            d * 0.967 * fit + ext,
-            (arm(y) - 0.001 * wrist) * sign,
-            z - 0.005 * ridge - 0.0021 * (1 - frame) * wrist,
+            w * 0.936 * fit + ext + extra,
+            d * 0.967 * fit + ext + extra * (tee ? 0.7 : 1),
+            (arm(y) - 0.001 * (1 - frame) * wrist + teeShift) * sign,
+            z - 0.005 * ridge - 0.0021 * (1 - frame) * wrist + teeShift,
           ]
         }
         const sleeveRows: Section[] = short
           ? [
-              sleeve(cuff, 0.029, 0.033, -0.007),
+              sleeve(cuff, tee ? 0.033 : 0.029, tee ? 0.037 : 0.033, -0.007),
               sleeve(cuff + 0.002, 0.036, 0.04, -0.007),
               sleeve(cuff + 0.009, 0.036, 0.04, -0.007),
               sleeve(0.734, dress ? 0.042 : 0.036, dress ? 0.047 : 0.042),
@@ -1740,8 +1754,9 @@ export function tailor(f: Figure, g: Garment, c?: Cloth, underCoat = false) {
               p.z += z * bulge
               p.y += 0.0017 * Math.sin(5 * a + 2.5 * t + sign) * pile * cuffEase
               p.shade *= 1 + 0.044 * pressure * cuffEase
+              // 胸围余量只微调肘褶，避免胸围增大时把整条袖管反向收窄。
               const sleeveEase =
-                (0.003 * excess + 0.002 * pressure * excess) * cuffEase * bump(h - 0.15, 0.114)
+                (0.0007 + 0.00045 * pressure) * excess * cuffEase * bump(h - 0.15, 0.114)
               p.x += x * sleeveEase
               p.z += z * sleeveEase
               const wristShift = bound((f.height - (f.male ? 178 : 168)) * 0.0011, -0.009, 0.013)

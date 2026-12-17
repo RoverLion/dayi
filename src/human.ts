@@ -1,7 +1,7 @@
 import { shapeNape } from './nape.ts'
 import { drapeHair } from './fibers.ts'
 import { portraitTone, skinPalette } from './skin.ts'
-import { upperArmBuild } from './bodyBlock.ts'
+import { armVolume } from './bodyBlock.ts'
 import { neckCenter, neckRadius } from './neck.ts'
 import { toByteArray } from 'base64-js'
 import { bound, patternOf } from './fitting.ts'
@@ -220,7 +220,7 @@ export function humanMesh(parts: PackedPart[], textures: Raster[], f: Figure, mo
   const eyeHeight = male ? 0.93318 : 0.93402
   const pupil = male ? 0.01904 : 0.01926
   const skinRadius = male ? 1 : 0.91
-  const armBuild = upperArmBuild(f)
+  const volumeAt = armVolume(f)
   const paintSkin = white ? undefined : skinPalette(portraitTone(textures[0], male), male)
   const models = parts.map(([encoded, faces], part): Mesh => {
     const bytes = toByteArray(encoded),
@@ -259,17 +259,27 @@ export function humanMesh(parts: PackedPart[], textures: Raster[], f: Figure, mo
         const weight = ramp(y, 0.855, 0.793)
         px = mix(x * mix(0.95, f.sh / (male ? 0.122 : 0.107), weight), ax, arm)
         pz = mix(z * mix(0.95, 0.87, weight), az, arm)
+        if (arm > 0 && y > 0.474 && y < 0.8) {
+          // 沿原始桡尺骨和肱骨的截面中心增厚。臂围只改变半径，不把掌指、袖口拉离腕骨。
+          const fore = smooth(y, 0.636, 0.479)
+          const axis = mix(male ? -0.003 : -0.01, 0.013, fore) + 0.005 * smooth(y, 0.642, 0.745)
+          const growth = volumeAt(y) * arm
+          const outside = (x * sign - anchor) * skinRadius
+          const center = 0.001 + 0.003 * smooth(y, 0.708, 0.776)
+          px += sign * (outside - center) * growth
+          pz += (az - axis) * growth
+        }
         if (arm > 0 && y > 0.559 && y < 0.786) {
-          // 肩峰到肘部的上臂外形按胸肩比例连续变化，手和腕骨不做径向缩放。
+          // 基础骨架保留三角肌到肱二头肌的轮廓，不重复施加体型增量。
           const upperArm = smooth(y, 0.559, 0.69) * smooth(y, 0.786, 0.736) * arm
-          const volume = upperArm * ((male ? -0.079 : -0.045) + armBuild)
+          const volume = upperArm * (male ? -0.057 : -0.006)
           px += (ax - sign * f.arm(y)) * volume
           pz += (az + 0.006) * volume
         }
         if (arm > 0 && y > 0.497 && y < 0.704) {
           // 沿桡尺骨轴收小肘围，保留肘下的肌腹和腕骨、掌指的原始形状。
           const taper = smooth(y, 0.497, 0.584) * smooth(y, 0.704, 0.631) * arm
-          const volume = taper * ((male ? -0.128 : -0.105) + 0.44 * armBuild)
+          const volume = taper * (male ? -0.106 : -0.074)
           const axis = (male ? -0.003 : -0.009) + 0.019 * smooth(y, 0.637, 0.464)
           px += (ax - sign * f.arm(y)) * volume
           pz += (az - axis) * volume * 0.71

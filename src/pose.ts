@@ -6,6 +6,7 @@ import {
   type Figure,
 } from './tailor.ts'
 import type { Cloud } from './splats.ts'
+import { forearmBuild } from './bodyBlock.ts'
 
 type Point = [number, number, number]
 const bell = (d: number, w: number) => Math.exp((-d * d) / (w * w))
@@ -83,8 +84,10 @@ function armPose(
     sign < 0 ? (coat ? -0.022 : skirt ? -0.024 : -0.036) : coat ? 0.001 : skirt ? -0.018 : -0.033
   // 胸廓向承重腿一侧偏移，自然下垂的肘、腕也跟随重心。外套和提包继续使用独立余量。
   const relaxed = !coat && !grip
+  // 臂围增厚后给屈肘侧多留一点衣摆余量。袖管和持包手共用同一组腕肘锚点。
+  const extra = figure ? Math.max(0, forearmBuild(figure)) * (sign < 0 ? 0.027 : 0.013) : 0
   const wristX =
-    sign * (width + (grip ? (coat ? 0.01 : -0.006) : ease)) +
+    sign * (width + 0.68 * extra + (grip ? (coat ? 0.01 : -0.006) : ease)) +
     balance(0.477) -
     (relaxed ? (sign < 0 ? 0.006 : 0.0007) : 0)
   const wristZ = sign < 0 ? (coat ? 0.08 : skirt ? 0.064 : 0.037) : grip ? 0.062 : 0.003
@@ -95,7 +98,7 @@ function armPose(
       ((coat ? 0.014 : -0.004) +
         (sign < 0 ? (skirt ? 0.011 : 0.001) : grip ? 0.008 : 0.005) -
         0.22 * room +
-        clearance) +
+        clearance + extra) +
     balance(0.636) -
     (relaxed ? (sign < 0 ? 0.0026 : 0.005) : 0)
   const elbowZ = sign < 0 ? -0.003 : -0.012

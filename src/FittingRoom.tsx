@@ -24,7 +24,7 @@ import { studio } from './studio'
 import { proportions, tailor, whiteModel, type Mesh } from './tailor'
 import { Btn, Title, Hit, ItemImage, Link, ui, subtle, ink, red, green, paper, fog } from './ui'
 import { StudioPhoto, useStudioPhoto, photoModes } from './StudioPhoto'
-import { FaceContext } from './FaceModel'
+import { usePersonalFace } from './FaceModel'
 import { applyPortrait } from './faceFit'
 import { LocalProgress } from './LocalProgress'
 
@@ -57,6 +57,7 @@ type Props = {
   change: (items: Garment[]) => void
   upload: () => void
   settings: () => void
+  portrait: () => void
   back: () => void
   notify: (t: string) => void
   saved: boolean
@@ -88,6 +89,7 @@ export function Viewer({
   active,
   wide,
   fitting = false,
+  inspect = false,
   camera,
 }: {
   camera?: CameraRef
@@ -98,13 +100,14 @@ export function Viewer({
   active: Slot
   wide: boolean
   fitting?: boolean
+  inspect?: boolean
 }) {
   const { height, width } = useWindowDimensions()
   const [ctx, setCtx] = useState<ReturnType<typeof studio>>()
   const [failed, fail] = useState(false)
-  const [yaw, turn] = useState(camera?.current?.yaw ?? (fitting ? 0 : 0.18))
+  const [yaw, turn] = useState(camera?.current?.yaw ?? (fitting || inspect ? 0 : 0.18))
   const [tilt, tip] = useState(camera?.current?.tilt ?? 0.035)
-  const [zoom, scale] = useState(camera?.current?.zoom ?? 1)
+  const [zoom, scale] = useState(camera?.current?.zoom ?? (inspect ? 4.35 : 1))
   const [portrait, detail] = useState(camera?.current?.portrait ?? false)
   const [dragging, setDragging] = useState(false)
   const [size, resize] = useState(0)
@@ -137,9 +140,8 @@ export function Viewer({
     version?: number
   }>()
   const weave = useMemo(() => loadWeaves().catch(() => undefined), [])
-  const { face } = React.useContext(FaceContext)
+  const personal = usePersonalFace(model)
   const selectedModel = isClay(model) ? '白模' : model
-  const personal = !isClay(model) && face?.mode === model ? face : undefined
   const base = useMemo(
     () =>
       loadHuman(figure, model)
@@ -211,9 +213,10 @@ export function Viewer({
   const viewing =
     state?.for === look && state.shape === figure && state.version === personal?.version
   const [paintedVersion, setPaintedVersion] = useState<number>()
-  const focus =
-    { 上衣: 0.19, 下装: -0.16, 外套: 0.13, 连衣裙: 0, 包袋: -0.15, 鞋履: -0.4 }[active] *
-    Math.min(1, (zoom - 1) * 0.81)
+  const focus = inspect
+    ? 0.402
+    : { 上衣: 0.19, 下装: -0.16, 外套: 0.13, 连衣裙: 0, 包袋: -0.15, 鞋履: -0.4 }[active] *
+      Math.min(1, (zoom - 1) * 0.81)
   const shot = useMemo(
     () => ({}),
     [ctx, state, viewing, yaw, tilt, zoom, focus, width, height, size, portrait, dragging, auto],
@@ -388,6 +391,8 @@ export function Viewer({
           <Text style={{ color: '#526854', fontWeight: '600', fontSize: 13 }}>
             {!viewing
               ? '换装中…'
+              : inspect
+              ? (personal ? '本人脸模' : '默认脸模')
               : look.length
               ? look.length + ' 件上身'
               : isClay(model)
@@ -404,7 +409,7 @@ export function Viewer({
                 Plus,
                 () => {
                   detail(false)
-                  scale((z) => Math.min((portrait ? 2 : z) + 0.5, 4.5))
+                  scale((z) => Math.min((portrait ? 2 : z) + 0.5, inspect ? 5.1 : 4.5))
                 },
               ],
               [
@@ -412,7 +417,7 @@ export function Viewer({
                 Minus,
                 () => {
                   detail(false)
-                  scale((z) => Math.max(1, (portrait ? 2 : z) - 0.5))
+                  scale((z) => Math.max(inspect ? 2.9 : 1, (portrait ? 2 : z) - 0.5))
                 },
               ],
               [
@@ -421,7 +426,7 @@ export function Viewer({
                 () => {
                   detail(false)
                   angle(0)
-                  scale(1)
+                  scale(inspect ? 4.35 : 1)
                 },
               ],
             ] as const
@@ -479,25 +484,27 @@ export function Viewer({
               : '3D 预览'}
           </Text>
         )}
-        <Hit
-          label={portrait ? '看全身' : '看上身'}
-          on={() => {
-            detail(!portrait)
-            scale(1)
-          }}
-          style={{
-            position: 'absolute',
-            bottom: 10,
-            right: 10,
-            paddingHorizontal: 10,
-            borderRadius: 20,
-            minHeight: 38,
-            backgroundColor: '#ffffffcf',
-            justifyContent: 'center',
-          }}
-        >
-          <Text style={{ fontSize: 12, color: ink }}>{portrait ? '看全身' : '看上身'}</Text>
-        </Hit>
+        {!inspect && (
+          <Hit
+            label={portrait ? '看全身' : '看上身'}
+            on={() => {
+              detail(!portrait)
+              scale(1)
+            }}
+            style={{
+              position: 'absolute',
+              bottom: 10,
+              right: 10,
+              paddingHorizontal: 10,
+              borderRadius: 20,
+              minHeight: 38,
+              backgroundColor: '#ffffffcf',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 12, color: ink }}>{portrait ? '看全身' : '看上身'}</Text>
+          </Hit>
+        )}
       </View>
       <View style={ui.between}>
         <Hit label="左转" on={() => turn((y) => y - Math.PI / 6)} style={ui.icon}>
@@ -641,6 +648,7 @@ export function FittingRoom({
   upload,
   back,
   settings,
+  portrait,
   save,
   saved,
 }: Props) {
@@ -676,7 +684,16 @@ export function FittingRoom({
   const names = look.map((g) => g.name).join('、')
   return (
     <View style={{ gap: 11 }}>
-      <Title text="3D 试衣间" back={back} extra={<Link text="体型设置" on={settings} />} />
+      <Title
+        text="3D 试衣间"
+        back={back}
+        extra={
+          <View style={ui.row}>
+            {Platform.OS === 'web' && <Link text="照片建脸" on={portrait} />}
+            <Link text="体型设置" on={settings} />
+          </View>
+        }
+      />
       <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 35 : 7 }}>
         <View style={wide ? { flex: 1.12 } : null}>
           <Viewer fitting {...{ camera, data, look, wide, active, model, setModel }} />
