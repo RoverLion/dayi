@@ -4,7 +4,7 @@ import { isClay, type Model } from './human'
 import { pick } from './media'
 import { fitPortrait, type FaceFit } from './faceFit'
 import { Btn, Link, ui, red, green } from './ui'
-import { clearStudioPhotos } from './studioCache'
+import { resetStudio } from './studioJobs'
 
 type PersonalFace = { fit: FaceFit; mode: Model; version: number }
 type State = { face?: PersonalFace; setFace: (next?: PersonalFace) => void }
@@ -62,7 +62,7 @@ export function PortraitSettings({ model }: { model: Model }) {
       if (!results.length) throw Error('未找到清晰人脸，请用光线均匀的单人正面照。')
       if (results.length !== 1) throw Error('检测到多张人脸，请仅选择本人的单人照。')
       const fit = fitPortrait(results[0], photo.raw)
-      clearStudioPhotos()
+      resetStudio()
       setFace({ mode: model, fit, version: ++version })
     } catch (err) {
       if (alive.current)
@@ -80,7 +80,7 @@ export function PortraitSettings({ model }: { model: Model }) {
             text="移除脸模"
             on={() => {
               setFace()
-              clearStudioPhotos()
+              resetStudio()
               setStatus('')
             }}
           />

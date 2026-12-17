@@ -14,6 +14,10 @@ const stale = Promise.withResolvers()
 const latest = Promise.withResolvers()
 const redraw = Promise.withResolvers()
 const staleRedraw = Promise.withResolvers()
+const upperPending = Promise.withResolvers()
+const clearing = Promise.withResolvers()
+let progressCount = 0
+let queued = false
 const requests = []
 let redrawCount = 0
 let clearCount = 0
@@ -129,6 +133,9 @@ try {
     if (url.pathname === '/api/local-progress' && req.method() === 'GET') {
       const id = url.searchParams.get('id')
       assert.ok(jobs.has(id))
+      progressCount++
+      if (queued)
+        return route.fulfill({ json: { stage: 'waiting', step: 0, total: 0, queued: true } })
       return route.fulfill({
         json: { stage: currentStep === 1 ? 'denoising' : 'decoding', step: currentStep, total: 2 },
       })
@@ -139,10 +146,13 @@ try {
     }
     const body = req.postDataJSON()
     const job = req.headers()['x-dayi-job']
+    assert.equal(req.headers()['x-dayi-background'], '1')
     assert.match(job, /^[a-f0-9]{32}$/)
     assert.ok(!jobs.has(job))
     jobs.set(job, body.yaw)
     requests.push(body)
+    if (body.yaw === 30) await clearing.promise
+    if (body.strength === 'natural') await upperPending.promise
     if (body.yaw === 210) await stale.promise
     if (body.yaw === 240) await latest.promise
     if (body.regenerate) {
@@ -162,6 +172,11 @@ try {
   })
 
   const tap = (name) => page.getByRole('button', { name, exact: true }).first().click()
+  const hidden = (value) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, value)
   const visible = (text) => page.getByText(text, { exact: true }).first().waitFor()
   const title = page.getByText(/^本机 AI · \d+°$/)
   const nextRequest = () => page.waitForRequest(origin + '/api/local-refine')
@@ -240,11 +255,22 @@ try {
     assert.ok(box.x + box.width <= 390)
     await page.screenshot({ path: 'screenshots/phone-progress.png' })
   }
+  // 切换标签只暂停进度轮询，回到前台立即恢复原任务。
+  const sentBeforeHide = requests.length
+  await hidden(true)
+  await page.waitForTimeout(120)
+  const paused = progressCount
+  await page.waitForTimeout(1150)
+  assert.equal(progressCount, paused, '后台不应持续查询进度')
   currentStep = 2
+  await hidden(false)
   await visible('AI · 还原细节')
   assert.equal(await bar.getAttribute('value'), '2')
+  await hidden(true)
   latest.resolve()
   await shown(current)
+  await hidden(false)
+  assert.equal(requests.length, sentBeforeHide, '切换标签不能重新提交')
   assert.equal(await bar.count(), 0)
 
   await tap('正面')
@@ -268,6 +294,12 @@ try {
   await imageLoaded(front.guide)
   assert.equal(await refresh.count(), 0, '正在重生时不能再次提交')
   assert.equal(redrawCount, 1)
+  await tap('体型设置')
+  await visible('体型与扫描')
+  await tap('返回')
+  await bar.waitFor()
+  await imageLoaded(front.guide)
+  assert.equal(redrawCount, 1, '进出体型设置时应接续当次重绘')
   redraw.resolve()
   const fresh = { ...front, guide: (await (await replacement).json()).image }
   assert.notEqual(fresh.guide, front.guide)
@@ -307,32 +339,79 @@ try {
   const faithful = await change('保留版型', 0, 3, 'upper')
   assert.equal(faithful.strength, 'faithful')
   await shown(faithful)
-  const natural = await change('自然棚拍', 0, 3, 'upper')
+  // 停稳防抖期内就返回，仍应使用最后的上身构图。完成前后分别重进一次。
+  const started = nextRequest()
+  queued = true
+  await tap('自然棚拍')
+  await tap('返回')
+  const natural = (await started).postDataJSON()
   assert.equal(natural.strength, 'natural')
+  assert.equal(natural.framing, 'upper')
+  await visible('试穿图正在生成')
+  const count = requests.length
+  await tap('衣柜')
+  await tap('返回试衣间')
+  await visible('AI · 排队中')
+  queued = false
+  await visible('AI · 还原细节')
+  await tap('返回')
+  await visible('试穿图正在生成')
+  upperPending.resolve()
+  await visible('试穿图已生成')
+  await tap('今日')
+  await tap('返回试衣间')
   await shown(natural)
+  await page.waitForTimeout(1100)
+  assert.equal(requests.length, count, '从后台入口返回不能重复生图')
   const sent = requests.length
   await tap('快速预览')
   await visible('复用本机成图')
   assert.equal(requests.length, sent, '切回已有档位应该瞬时复用')
+  // 停稳不足 850 毫秒切走，等到网页隐藏时仍要发出请求。
+  const hiddenRequest = nextRequest()
+  await tap('右转')
+  await hidden(true)
+  assert.equal((await hiddenRequest).postDataJSON().yaw, 30)
+  await hidden(false)
+  await bar.waitFor()
+  await tap('返回')
+  await visible('试穿图正在生成')
+  await tap('取消生成')
+  await page.getByText('试穿图正在生成').waitFor({ state: 'hidden' })
+
+  // 重新提交后在后台清空本机资料。迟到的结果不允许重新出现在提示条。
+  await tap('试穿这套')
+  await shown(fresh)
+  const inFlight = nextRequest()
+  await tap('右转')
+  assert.equal((await inFlight).postDataJSON().yaw, 30)
   await tap('返回')
   await tap('我的')
+  await visible('试穿图正在生成')
   await tap('清空本机资料')
   assert.equal(clearCount, 0)
   const cleared = page.waitForResponse(origin + '/api/local-cache/clear')
   await tap('确认删除')
   assert.ok((await cleared).ok())
   assert.equal(clearCount, 1)
+  clearing.resolve()
+  await page.waitForTimeout(300)
+  assert.equal(await page.getByRole('button', { name: '返回试衣间' }).count(), 0)
   const uncached = await change('试穿这套', 0)
   await shown(uncached)
-  assert.equal(requests.length, sent + 1, '清空资料后再次进入应重新生成')
+  assert.equal(requests.length, sent + 3, '清空资料后再次进入应重新生成')
   for (const body of requests) inspectGuide(body)
   assert.deepEqual(errors, [])
-  console.log('本机试穿、正侧背、过期隔离、换装、近景、跨页缓存、手动重生与清空验证通过')
+  console.log(
+    '本机试穿、正侧背、过期隔离、换装、近景、切后台、跨页排队、恢复机位、手动重生与清空验证通过',
+  )
 } finally {
   stale.resolve()
   latest.resolve()
   redraw.resolve()
   staleRedraw.resolve()
+  upperPending.resolve()
+  clearing.resolve()
   await browser?.close()
   server.kill()
 }

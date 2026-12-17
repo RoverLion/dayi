@@ -1,62 +1,71 @@
 import React, { useEffect, useState } from 'react'
 import { Platform, Text, View } from 'react-native'
 import { green, ink } from './ui'
+import type { LocalJob } from './studioJobs'
 
-export type LocalJob = { id: string; started: number; queued: boolean }
 type Progress = {
   stage: 'waiting' | 'identity' | 'encoding' | 'denoising' | 'decoding' | 'finishing'
+  queued?: boolean
   step: number
   total: number
-}
-
-export function createJob(): LocalJob {
-  const random = crypto.getRandomValues(new Uint8Array(16))
-  const id = Array.from(random, (n) => n.toString(16).padStart(2, '0')).join('')
-  return { id, started: Date.now(), queued: false }
 }
 
 export function LocalProgress({ job, inline = false }: { job: LocalJob; inline?: boolean }) {
   const [seconds, setSeconds] = useState(() => Math.floor((Date.now() - job.started) / 1000))
   const [info, setInfo] = useState<Progress>()
   useEffect(() => {
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - job.started) / 1000)), 1000)
-    return () => clearInterval(timer)
-  }, [job.started])
-  useEffect(() => {
-    if (job.queued) return
-    const ac = new AbortController()
+    if (Platform.OS !== 'web') return
+    let poll: AbortController | undefined
     let timer: ReturnType<typeof setTimeout>
-    async function check() {
+    let clock: ReturnType<typeof setInterval>
+    const tick = () => setSeconds(Math.floor((Date.now() - job.started) / 1000))
+    async function check(signal: AbortSignal) {
       try {
-        const reply = await fetch('/api/local-progress?id=' + job.id, { signal: ac.signal })
+        const reply = await fetch('/api/local-progress?id=' + job.id, { signal })
         if (reply.ok) {
           const state: Progress = await reply.json()
-          if (!ac.signal.aborted && state.stage !== 'waiting') setInfo(state)
+          if (!signal.aborted && (state.stage !== 'waiting' || state.queued)) setInfo(state)
         }
       } catch {
-        // 进度查询偶尔失败时继续等待原来的生图请求，不重复提交。
+        // 进度查询失败时继续等原请求，不重新提交。
       }
-      if (!ac.signal.aborted) timer = setTimeout(check, 550)
+      if (!signal.aborted) timer = setTimeout(() => check(signal), 550)
     }
-    timer = setTimeout(check, 300)
-    return () => {
-      ac.abort()
+    function stop() {
+      poll?.abort()
       clearTimeout(timer)
+      clearInterval(clock)
     }
-  }, [job.id, job.queued])
-  const phase = job.queued
-    ? '排队中'
-    : info?.stage === 'identity'
-    ? '稳定人物形象'
-    : info?.stage === 'encoding'
-    ? '解析画面'
-    : info?.stage === 'denoising'
-    ? '采样 ' + info.step + '/' + info.total
-    : info?.stage === 'decoding'
-    ? '还原细节'
-    : info?.stage === 'finishing'
-    ? '正在出图'
-    : '准备中'
+    function resume() {
+      stop()
+      if (document.hidden) return
+      tick()
+      clock = setInterval(tick, 1000)
+      if (job.queued) return
+      poll = new AbortController()
+      void check(poll.signal)
+    }
+    resume()
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [job.id, job.started, job.queued])
+  const phase =
+    job.queued || info?.queued
+      ? '排队中'
+      : info?.stage === 'identity'
+        ? '稳定人物形象'
+        : info?.stage === 'encoding'
+          ? '解析画面'
+          : info?.stage === 'denoising'
+            ? '采样 ' + info.step + '/' + info.total
+            : info?.stage === 'decoding'
+              ? '还原细节'
+              : info?.stage === 'finishing'
+                ? '正在出图'
+                : '准备中'
   // 只计算完成的采样步和解码阶段。尚无回调时使用原生不确定进度。
   const known = !job.queued && info && info.step > 0
   return (

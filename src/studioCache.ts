@@ -31,7 +31,7 @@ export function sceneKey(model: Model, figure: Figure, look: Garment[]) {
 
 // 保留跨试衣页的成图，按最近使用顺序淘汰。读取不续期，失败时保留旧图。
 const images = new Map<string, { picture: Picture; expires: number }>()
-const duration = 60 * 60 * 1000
+export const studioPhotoLifetime = 60 * 60 * 1000
 const limit = 24
 
 export function cachedPhoto(key: string) {
@@ -45,7 +45,7 @@ export function cachedPhoto(key: string) {
 
 export function keepPhoto(key: string, picture: Picture) {
   images.delete(key)
-  images.set(key, { picture, expires: Date.now() + duration })
+  images.set(key, { picture, expires: Date.now() + studioPhotoLifetime })
   if (images.size > limit) images.delete(images.keys().next().value!)
 }
 

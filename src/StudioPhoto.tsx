@@ -1,17 +1,25 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react'
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  useLayoutEffect,
+  useSyncExternalStore,
+} from 'react'
 import { View, Image, Animated, StyleSheet, Platform } from 'react-native'
-import { createJob, type LocalJob } from './LocalProgress'
+import {
+  enterStudio,
+  leaveStudio,
+  rejectStudioImage,
+  resetStudio,
+  startStudio,
+  studioTask,
+  subscribeStudio,
+} from './studioJobs'
 import type { Garment } from './engine'
 import { isClay, type Model } from './human'
 import type { Figure } from './tailor'
-import {
-  sceneKey,
-  cachedPhoto,
-  keepPhoto,
-  discardPhoto,
-  clearStudioPhotos,
-  type Picture,
-} from './studioCache'
+import { cachedPhoto, sceneKey, type Picture } from './studioCache'
 import { guideUri, type Pixels } from './angles'
 type Props = {
   model: Model
@@ -22,11 +30,13 @@ type Props = {
   tilt: number
   portrait: boolean
   ready: boolean
+  fitting: boolean
   enabled: boolean
+  mode: keyof typeof photoModes
   capture: () => Pixels | undefined
 }
 export async function clearStudioCache() {
-  clearStudioPhotos()
+  resetStudio()
   if (Platform.OS !== 'web') return
   const result = await fetch('/api/local-cache/clear', {
     method: 'POST',
@@ -49,24 +59,18 @@ export function useStudioPhoto({
   tilt,
   portrait,
   ready,
+  fitting,
   enabled,
+  mode,
   capture,
 }: Props) {
-  const [foreground, show] = useState(true)
   const [service, setService] = useState<State>()
-  const [mode, setMode] = useState<keyof typeof photoModes>('fast')
-  const [retry, retryNow] = useState(0)
   const [showOriginal, compare] = useState(false)
-  const active = Platform.OS === 'web' && enabled && !isClay(model) && look.length > 0
+  const [broken, setBroken] = useState<string>()
+  const inRoom = Platform.OS === 'web' && fitting
+  const active = inRoom && enabled && !isClay(model) && look.length > 0
   useEffect(() => {
-    if (!active) return
-    const listen = () => show(!document.hidden)
-    listen()
-    document.addEventListener('visibilitychange', listen)
-    return () => document.removeEventListener('visibilitychange', listen)
-  }, [active])
-  useEffect(() => {
-    if (!active || !foreground || service === 'ready') return
+    if (!active || service === 'ready') return
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     async function check() {
@@ -86,39 +90,54 @@ export function useStudioPhoto({
       controller.abort()
       clearTimeout(timer)
     }
-  }, [active, foreground, retry, service])
+  }, [active, service])
   const room = useMemo(() => sceneKey(model, figure, look), [model, figure, look])
   const key = JSON.stringify([room, faceVersion, degrees, tilt, portrait, mode])
-  const refresh = useRef<string | undefined>(undefined)
-  const view = useMemo(() => ({}), [key, ready, active, foreground, retry, service])
-  const [result, update] = useState<{
-    view: object
-    job?: LocalJob
-    status?: string
-    photo?: Picture
-    failed?: boolean
-  }>()
-  useEffect(() => {
-    compare(false)
-    const force = refresh.current === key
-    refresh.current = undefined
-    if (!active || !ready || !foreground) return
-    const previous = cachedPhoto(key)
-    if (previous) update({ view, photo: previous })
-    if ((previous && !force) || service !== 'ready') return
-    const ac = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    const publish = (photo: Picture) => {
-      if (ac.signal.aborted) return
-      keepPhoto(key, photo)
-      update({ view, photo })
+  const snapshot = useSyncExternalStore(subscribeStudio, studioTask, studioTask)
+  const current = active && snapshot?.key === key ? snapshot : undefined
+  const job = current?.phase === 'running' ? current.job : undefined
+  const failed = current?.phase === 'failed' || broken === key
+  const photo = useMemo(() => {
+    if (!active || !ready) return
+    const hit = cachedPhoto(key)
+    if (hit && current?.phase === 'done') hit.cached = current.cached === true
+    return hit
+  }, [key, ready, active, current, broken])
+
+  const pending = useRef<(() => void) | undefined>(undefined)
+  // 只有试穿页管理任务。体型设置也会挂载 Viewer，但不接管原机位。
+  useLayoutEffect(() => {
+    if (!inRoom) return
+    const flush = () => pending.current?.()
+    const visibility = () => {
+      if (document.hidden) flush()
     }
-    async function run() {
-      if (document.hidden || ac.signal.aborted) return
-      try {
-        const job = createJob()
-        update({ view, job, photo: previous, status: force ? '重新生成中' : '正在读取当前视角' })
-        const body = JSON.stringify({
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      // 导航离开时先截取已就绪的画面，再由 Viewer 释放 WebGL。
+      flush()
+      leaveStudio()
+    }
+  }, [inRoom])
+
+  useLayoutEffect(() => {
+    if (inRoom) enterStudio(active ? key : undefined)
+    compare(false)
+    setBroken(undefined)
+  }, [inRoom, active, key])
+
+  useEffect(() => {
+    if (current?.phase === 'offline') setService('unavailable')
+  }, [current])
+
+  function start(force: boolean) {
+    startStudio(
+      key,
+      room,
+      degrees,
+      () =>
+        JSON.stringify({
           regenerate: force || undefined,
           personal: faceVersion ? true : undefined,
           guide: guideUri(capture()),
@@ -133,123 +152,55 @@ export function useStudioPhoto({
             color,
             fabric,
           })),
-        })
-        for (let attempt = 0; ; attempt++) {
-          update({
-            view,
-            job,
-            photo: previous,
-            status: force ? '重新生成中' : photoModes[mode] + ' · ' + degrees + '°',
-          })
-          const response = await fetch('/api/local-refine', {
-            method: 'POST',
-            signal: ac.signal,
-            headers: { 'Content-Type': 'application/json', 'X-Dayi-Job': job.id },
-            body,
-          })
-          if (ac.signal.aborted) return
-          if (response.status === 429 && attempt < 45) {
-            update({
-              view,
-              photo: previous,
-              job: { ...job, queued: true },
-              status: '等待本机 AI 空闲',
-            })
-            await new Promise<void>((resolve) => {
-              const done = () => {
-                ac.signal.removeEventListener('abort', done)
-                resolve()
-              }
-              timer = setTimeout(done, 1200)
-              ac.signal.addEventListener('abort', done, { once: true })
-            })
-            if (ac.signal.aborted) return
-            continue
-          }
-          if (response.status === 503) {
-            setService('unavailable')
-            return
-          }
-          const out = await response.json()
-          if (
-            !response.ok ||
-            typeof out.image !== 'string' ||
-            !out.image.startsWith('data:image/png;base64,')
-          )
-            throw Error()
-          // 确认新图能解码，再替换缓存与屏幕中的旧图。
-          if (previous) {
-            const check = new globalThis.Image()
-            check.src = out.image
-            await check.decode()
-          }
-          return publish({
-            id: job.id,
-            cached: out.cached === true,
-            url: out.image,
-            title: '本机 AI · ' + degrees + '°',
-            seconds: out.seconds,
-          })
-        }
-      } catch {
-        if (!ac.signal.aborted)
-          update({
-            view,
-            photo: previous,
-            status: previous ? '重新生成失败，已保留原图' : '本机生成失败，保留 3D',
-            failed: true,
-          })
-      }
+        }),
+      force,
+    )
+  }
+
+  useLayoutEffect(() => {
+    if (!active || !ready || job || failed || photo || service !== 'ready') return
+    const run = () => {
+      if (pending.current !== run) return
+      pending.current = undefined
+      start(false)
     }
-    // 只自动生成停稳后的最后一个视角，用户明确要求时直接开始。
-    timer = setTimeout(run, force ? 0 : 850)
+    pending.current = run
+    const timer = setTimeout(run, 850)
+    if (document.hidden) run()
     return () => {
-      ac.abort()
       clearTimeout(timer)
+      pending.current = undefined
     }
-  }, [view])
-  const current = result?.view === view ? result : undefined
-  const photo =
-    current?.photo ??
-    (refresh.current === key && ready && foreground && active ? result?.photo : undefined)
-  const status = !active
-    ? ''
-    : current?.failed || current?.job
-    ? current.status || ''
-    : service === 'starting' && !photo
-    ? '本机 AI 正在加载'
-    : service === 'unavailable'
-    ? photo
-      ? '复用本机成图 · AI 离线'
-      : '本机 AI 未连接，显示 3D'
-    : photo
-    ? showOriginal
-      ? '当前视角原始模型'
-      : photo.cached
-      ? '复用本机成图'
-      : '本机生成 · ' + photo.seconds + ' 秒'
-    : current?.status || ''
+  }, [key, ready, active, job, failed, photo, service, capture])
+
+  function describe() {
+    if (!active) return ''
+    if (broken === key) return '图片加载失败，已保留 3D'
+    if (failed) return photo ? '重新生成失败，已保留原图' : '本机生成失败，保留 3D'
+    if (job) return photo ? '重新生成中' : '正在生成试穿图'
+    if (service === 'starting' && !photo) return '本机 AI 正在加载'
+    if (service === 'unavailable') return photo ? '复用本机成图 · AI 离线' : '本机 AI 未连接，显示 3D'
+    if (!photo) return ''
+    if (showOriginal) return '当前视角原始模型'
+    return photo.cached ? '复用本机成图' : '本机生成 · ' + photo.seconds + ' 秒'
+  }
   return {
     picture: showOriginal ? undefined : photo,
-    status,
+    status: describe(),
     available: active && service === 'ready',
     canCompare: !!photo,
     toggle: () => compare((v) => !v),
-    failed: current?.failed,
+    failed,
     rejectImage: () => {
-      discardPhoto(key)
-      update((prev) =>
-        prev?.view === view ? { view, failed: true, status: '图片加载失败，已保留 3D' } : prev,
-      )
+      if (photo && rejectStudioImage(key, photo.id)) setBroken(key)
     },
     regenerate: () => {
-      if (current?.job || refresh.current || service !== 'ready') return
-      refresh.current = key
-      retryNow((v) => v + 1)
+      if (!ready || job || service !== 'ready') return
+      compare(false)
+      setBroken(undefined)
+      start(true)
     },
-    mode,
-    setMode,
-    job: current?.job,
+    job,
   }
 }
 

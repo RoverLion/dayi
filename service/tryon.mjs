@@ -1,5 +1,6 @@
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { decode, encode } from 'fast-png'
 import { decode as readJpeg } from 'jpeg-js'
 const slots = ['上衣', '下装', '鞋履', '包袋', '外套', '连衣裙']
@@ -220,6 +221,37 @@ function localRequest(signal, path, input, job) {
   })
 }
 
+// 每个请求带一张完整引导图。限制驻留数，也给同源进度查询和清空请求留出连接。
+const backgroundJobs = new Set()
+const waiting = new Map()
+const maxBackground = 4
+let generation = new AbortController()
+
+async function backgroundRefine(signal, input, job) {
+  signal.throwIfAborted()
+  if (backgroundJobs.has(job)) return { status: 409, data: { error: 'duplicate' } }
+  if (backgroundJobs.size >= maxBackground) return { status: 429, data: { error: 'queue_full' } }
+  backgroundJobs.add(job)
+  try {
+    // 首次直连让 Python 即使忙碌也能返回缓存。未命中后按进入队列的次序重试，
+    // 只有队首向推理服务重发图片，排队和推理共用浏览器本次请求的取消信号与时限。
+    while (true) {
+      const response = await localRequest(signal, '/refine', input, job)
+      signal.throwIfAborted()
+      if (response.status !== 429 || response.data?.error !== 'busy') return response
+      waiting.set(job, true)
+      do {
+        await delay(1200, undefined, { signal })
+        // 已知本代理尚有请求在推理时，省去反复传输和解码整张引导图。
+      } while (waiting.size < backgroundJobs.size || waiting.keys().next().value !== job)
+      waiting.set(job, false)
+    }
+  } finally {
+    waiting.delete(job)
+    backgroundJobs.delete(job)
+  }
+}
+
 export async function route(req, res, url, port) {
   const reply = (code, json) => {
     if (res.destroyed || res.writableEnded) return
@@ -247,8 +279,10 @@ export async function route(req, res, url, port) {
   // 查询仅重建已校验的任务编号。旧版生成请求可以不携带任务头。
   const id = progress ? url.searchParams.get('id') : undefined
   const job = refine ? req.headers['x-dayi-job'] : undefined
+  const background = refine && req.headers['x-dayi-background'] === '1'
   if (
     (progress && (url.searchParams.size !== 1 || !jobId.test(id))) ||
+    (background && !job) ||
     (job !== undefined && !jobId.test(job))
   )
     return reply(400, { error: 'invalid' })
@@ -256,7 +290,9 @@ export async function route(req, res, url, port) {
   const enabled = process.env.DAYI_LOCAL_AI !== '0'
   const closed = new AbortController()
   const timeout = AbortSignal.timeout(refine ? 300_000 : progress ? 1500 : 2500)
-  const signal = AbortSignal.any([closed.signal, timeout])
+  // 读取请求体之前记录代次，避免清空时仍在上传的旧任务在清空后重新入队。
+  const epoch = background ? generation.signal : undefined
+  const signal = AbortSignal.any(epoch ? [closed.signal, timeout, epoch] : [closed.signal, timeout])
   // 浏览器在请求体发完后仍可取消。响应端关闭时终止对应的本机推理连接。
   res.once('close', () => closed.abort())
   if (health) {
@@ -272,11 +308,17 @@ export async function route(req, res, url, port) {
     return reply(200, { tryOn: false, localAI: localState === 'ready', localState })
   }
   if (!enabled && !clear) return reply(503, { error: 'unavailable' })
+  if (progress && waiting.get(id))
+    return reply(200, { stage: 'waiting', step: 0, total: 0, queued: true })
   let input
   if (post) {
     try {
       const body = await readJson(req, clear ? 128 : 3_600_000)
       if (clear && (url.search || !onlyKeys(body, []))) return reply(400, { error: 'invalid' })
+      if (clear) {
+        generation.abort()
+        generation = new AbortController()
+      }
       // 显式禁用推理的预览只有页面缓存，不能声称已清理另一个服务。
       if (clear && !enabled) return reply(200, { cleared: false, disabled: true })
       input = clear ? {} : localInput(body)
@@ -286,7 +328,9 @@ export async function route(req, res, url, port) {
   }
   try {
     const path = progress ? '/progress?id=' + id : clear ? '/cache/clear' : '/refine'
-    const { status, data } = await localRequest(signal, path, input, job)
+    const { status, data } = background
+      ? await backgroundRefine(signal, input, job)
+      : await localRequest(signal, path, input, job)
     if (typeof data.error === 'string') return reply(status, { error: data.error })
     if (clear) {
       if (status !== 200 || data.cleared !== true) return reply(502, { error: 'failed' })
@@ -318,6 +362,7 @@ export async function route(req, res, url, port) {
     return reply(200, result)
   } catch {
     if (timeout.aborted) return reply(504, { error: 'timeout' })
+    if (epoch?.aborted) return reply(409, { error: 'cancelled' })
     return reply(503, { error: 'unavailable' })
   }
 }

@@ -1,4 +1,7 @@
-import type { Model } from './src/human'
+import { figureProfile, type Model } from './src/human'
+import { proportions } from './src/tailor'
+import { sceneKey } from './src/studioCache'
+import { cancelStudio, studioTask, subscribeStudio } from './src/studioJobs'
 import React, { useEffect, useRef, useState } from 'react'
 import {
   StatusBar,
@@ -23,6 +26,7 @@ import {
   LockKeyhole,
   LockKeyholeOpen,
   ChevronRight,
+  X,
 } from 'lucide-react-native'
 import {
   Btn,
@@ -96,6 +100,37 @@ const demo = () =>
     .flatMap((e) => e.ids)
     .filter((v, i, a) => a.indexOf(v) === i)
     .map((i) => ({ ...goods[i], id: 'w' + i, owned: true, source: '体验衣柜' }))
+function StudioReturn({ resume, dismiss }: { resume: () => void; dismiss: () => void }) {
+  const current = React.useSyncExternalStore(subscribeStudio, studioTask, studioTask)
+  if (!current?.background) return null
+  const running = current.phase === 'running'
+  const label = running
+    ? '试穿图正在生成'
+    : current.phase === 'done'
+      ? '试穿图已生成'
+      : '试穿图生成失败'
+  return (
+    <View style={[ui.between, { backgroundColor: fog, paddingHorizontal: 16, gap: 0 }]}>
+      <Hit label="返回试衣间" on={resume} style={[ui.row, ui.flex, { minHeight: 48 }]}>
+        {running ? (
+          <ActivityIndicator size="small" color={green} />
+        ) : (
+          <Box size={18} color={green} />
+        )}
+        <Text accessibilityLiveRegion="polite" style={[ui.sub, { color: ink }]}>
+          {label}
+        </Text>
+        <Text style={{ color: green, fontSize: 13, fontWeight: '600' }}>
+          {running ? '查看进度' : current.phase === 'done' ? '查看成图' : '返回试衣间'} ›
+        </Text>
+      </Hit>
+      <Hit label={running ? '取消生成' : '关闭试穿提示'} on={dismiss} style={ui.icon}>
+        {running ? <Text style={ui.sub}>取消</Text> : <X size={16} color={subtle} />}
+      </Hit>
+    </View>
+  )
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -128,12 +163,8 @@ function Main() {
   const [model, setModel] = useState<Model>('女模')
   const [fitIds, setFitIds] = useState<string[]>([])
   const [draft, setDraft] = useState(data.profile)
-  // 当前试穿页及其体型设置共用镜头，新开试衣间时恢复默认视角。
   const fittingFrame = stack.find((frame) => frame.page === '试穿')
-  const camera = React.useMemo<React.RefObject<FittingCamera | undefined>>(
-    () => ({ current: undefined }),
-    [fittingFrame],
-  )
+  const camera = useRef<FittingCamera | undefined>(undefined)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     scroll = useRef<React.ComponentRef<typeof ScrollView>>(null)
   const toast = (t: string) => {
@@ -195,6 +226,21 @@ function Main() {
         .reduce<Garment[]>(dress, []),
     [fitIds, data.closet],
   )
+  // 只有尚待查看的后台试穿保留原机位。删除衣物或修改体型后不能跳回旧画面。
+  function dismissStudio() {
+    camera.current = undefined
+    cancelStudio()
+  }
+  React.useLayoutEffect(() => {
+    if (fittingFrame) return
+    const current = studioTask()
+    if (!current?.background) {
+      camera.current = undefined
+      return
+    }
+    const figure = proportions(figureProfile(data.profile, model), data.scans)
+    if (current.room !== sceneKey(model, figure, fitted)) dismissStudio()
+  }, [fittingFrame, model, data.profile, data.scans, fitted])
   function tryItem(item: Garment) {
     setFitIds(dress(fitted, item).map((t) => t.id))
     if (stack[stack.length - 2]?.page === '试穿') pop()
@@ -952,6 +998,9 @@ function Main() {
           <FaceContext.Provider value={session}>{pageContent()}</FaceContext.Provider>
         </View>
       </ScrollView>
+      {!fittingFrame && (stack.length === 1 || page === '结果' || page === '详情') && (
+        <StudioReturn resume={() => open('试穿')} dismiss={dismissStudio} />
+      )}
       {!wide && stack.length === 1 && (
         <View
           style={{

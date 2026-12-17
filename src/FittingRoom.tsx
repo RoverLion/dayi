@@ -43,6 +43,7 @@ export type FittingCamera = {
   zoom: number
   portrait: boolean
   auto: boolean
+  mode: keyof typeof photoModes
   active?: Slot
   restore?: { model: Model; look: Garment[] }
 }
@@ -108,7 +109,8 @@ export function Viewer({
   const [dragging, setDragging] = useState(false)
   const [size, resize] = useState(0)
   const [auto, enable] = useState(camera?.current?.auto ?? true)
-  useEffect(() => {
+  const [mode, setMode] = useState<keyof typeof photoModes>(camera?.current?.mode ?? 'fast')
+  React.useLayoutEffect(() => {
     if (camera)
       camera.current = {
         yaw,
@@ -116,10 +118,11 @@ export function Viewer({
         zoom,
         portrait,
         auto,
+        mode,
         active: fitting ? active : camera.current?.active,
         restore: camera.current?.restore,
       }
-  }, [camera, yaw, tilt, zoom, portrait, auto, active, fitting])
+  }, [camera, yaw, tilt, zoom, portrait, auto, mode, active, fitting])
   const [refined, finish] = useState<object>()
   const figure = useMemo(
     () => proportions(figureProfile(data.profile, model), data.scans),
@@ -315,7 +318,9 @@ export function Viewer({
     degrees,
     tilt: shotTilt,
     capture,
-    enabled: fitting && auto,
+    mode,
+    fitting,
+    enabled: auto,
     ready: !!(ctx && size && viewing && !state?.missing.length && !dragging && !failed),
   })
   const { picture, status } = ai
@@ -551,22 +556,22 @@ export function Viewer({
               <Hit
                 key={key}
                 label={photoModes[key]}
-                selected={key === ai.mode}
-                on={() => ai.setMode(key)}
+                selected={key === mode}
+                on={() => setMode(key)}
                 style={{
                   flex: 1,
                   minHeight: 34,
                   borderRadius: 13,
                   justifyContent: 'center',
                   alignItems: 'center',
-                  backgroundColor: key === ai.mode ? green : undefined,
+                  backgroundColor: key === mode ? green : undefined,
                 }}
               >
                 <Text
                   style={{
                     fontSize: 13,
-                    fontWeight: key === ai.mode ? '600' : '400',
-                    color: key === ai.mode ? paper : ink,
+                    fontWeight: key === mode ? '600' : '400',
+                    color: key === mode ? paper : ink,
                   }}
                 >
                   {photoModes[key]}
@@ -576,11 +581,13 @@ export function Viewer({
           </View>
           <View style={[ui.between, { gap: 8 }]}>
             <Text style={[ui.sub, ui.flex, { fontSize: 12 }]}>
-              {ai.mode === 'fast'
-                ? '快速看搭配，查看织纹可选「自然棚拍」'
-                : ai.mode === 'natural'
-                ? '高清重绘，面孔和衣物细节可能变化'
-                : '降低重绘强度，尽量保留原始剪裁和纹理'}
+              {ai.job
+                ? '可先去逛衣柜或切换标签，别关闭网页'
+                : mode === 'fast'
+                  ? '快速看搭配，查看织纹可选「自然棚拍」'
+                  : mode === 'natural'
+                    ? '高清重绘，面孔和衣物细节可能变化'
+                    : '降低重绘强度，尽量保留原始剪裁和纹理'}
             </Text>
             {(ai.canCompare || ai.failed) && !ai.job && <Link text="重新生成" on={ai.regenerate} />}
           </View>
