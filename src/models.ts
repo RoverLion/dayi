@@ -1,7 +1,8 @@
 import { packWeaves } from './textile'
 import { decode } from 'fast-png'
 import { localBytes } from './media'
-import { humanMesh, isMale, isClay, type Model, type PackedPart } from './human'
+import { studioHuman } from './studioForm'
+import { isMale, isClay, type Model, type PackedPart } from './human'
 import type { Raster } from './vision'
 import type { Figure } from './tailor'
 
@@ -48,14 +49,17 @@ export function loadWeaves() {
 
 export async function loadHuman(f: Figure, mode: Model) {
   const male = isMale(mode)
+  const [body]: PackedPart[] = male
+    ? require('../assets/figure/storeMale.json')
+    : require('../assets/figure/storeFemale.json')
+  if (isClay(mode)) return studioHuman(body, [], [], f, mode)
   const shape: PackedPart[] = male
     ? require('../assets/figure/male.json')
     : require('../assets/figure/female.json')
-  if (isClay(mode)) return humanMesh(shape.slice(0, 2), [], f, mode)
   const maps = [
     require('../assets/figure/portrait.png'),
     ...atlas,
     male ? require('../assets/figure/maleHair.png') : require('../assets/figure/femaleHair.png'),
   ]
-  return humanMesh(shape, await Promise.all(maps.map(texture)), f, mode)
+  return studioHuman(body, shape, await Promise.all(maps.map(texture)), f, mode)
 }

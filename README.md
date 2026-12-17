@@ -20,7 +20,7 @@ npm run preview
 
 以下命令均在仓库根目录执行。**仅使用本人脸模**时，运行 `npm run local:face` 安装人脸和头发检测器，刷新本机预览，在「试穿这套 → 照片建脸」选一张正面单人照。照片用于估计脸型和五官，头发分割用于建议三维预设。单张照片无法准确还原侧脸和后脑。男女模特独立设置，刷新网页后清除。
 
-无需上传照片或启动 AI 服务，也能手选 5 种脸型和多种发型。切到白模看轮廓，切回男女模特看发型。Android 和 iOS 在「脸型发型」里手选，照片识别仅限本机网页。
+无需上传照片或启动 AI 服务，也能手选 5 种脸型和多种发型。点「白模」查看光面无脸人台，保留身形与衣物。点「换回白模」看无衣物的完整人台，点「恢复穿搭」返回原组合。切回女模或男模查看五官和发型。Android 和 iOS 在「脸型发型」里手选，照片识别仅限本机网页。
 
 在「体型设置」切换窄身、默认、丰满，或填写自己的尺寸。手臂粗细和袖管余量会随体型变化，臂围由身高和躯干尺寸估算。
 
@@ -54,7 +54,7 @@ npm run preview
 | --- | --- |
 | 跨端前端 | [App.tsx](App.tsx)、[src/](src/) · TypeScript 6、React 19.3、React Native 0.88、Expo SDK 58、React Native Web、Metro、Hermes |
 | 界面与数据 | React Native SVG、Lucide、Safe Area、AsyncStorage、Expo 图片与文件选择、图像处理、fast-png、jpeg-js |
-| 3D 试穿 | [src/studio.ts](src/studio.ts)、[src/human.ts](src/human.ts) · Expo GL、WebGL、GLSL、MakeHuman 网格、参数化服饰、高斯发丝和 [Blender 参考网格批量校准](docs/implementation.md#批量校准后颈) |
+| 3D 试穿 | [src/studio.ts](src/studio.ts)、[src/studioForm.ts](src/studioForm.ts) · Expo GL、WebGL、GLSL、[Mint 人台与 MakeHuman 头部和手部](assets/figure/SOURCES.md)、参数化服饰、高斯发丝和 [Blender 参考网格批量校准](docs/implementation.md#批量校准后颈) |
 | 网页后端 | [service/preview.mjs](service/preview.mjs)、[service/tryon.mjs](service/tryon.mjs) · Node.js 原生 HTTP，在本机 4178 端口提供静态页面和同源 API |
 | 本人脸模 | [service/face.mjs](service/face.mjs)、[src/faceFit.ts](src/faceFit.ts)、[src/hairStyle.ts](src/hairStyle.ts) · MediaPipe Face Landmarker、Image Segmenter、WebAssembly、三维网格与高斯发丝 |
 | 推理后端 | [service/local_ai.py](service/local_ai.py)、[service/identity.py](service/identity.py) · Python 3.12、OpenVINO GenAI 2026.5、LCM DreamShaper v7 INT8、可选 GFPGAN v1.4、NumPy、Pillow，在本机 4181 端口用 CPU 推理 |

@@ -17,13 +17,13 @@ import {
 import type { Garment } from './engine'
 import type { Raster } from './vision'
 
-// 保留原来的白模标识为默认女体。白模只切换表面材质，沿用刚选中的体型与骨架。
+// 保留原来的白模标识为默认女体。白模沿用刚选中的体型，并换用无五官的光面网格。
 export type Model = '女模' | '男模' | '白模' | '男性白模'
 export const isClay = (mode: Model) => mode === '白模' || mode === '男性白模'
 export const isMale = (mode: Model) => mode === '男模' || mode === '男性白模'
 export const clayModel = (mode: Model): Model => (isMale(mode) ? '男性白模' : '白模')
 export type PackedPart = [string, string]
-export type Human = { parts: Mesh[]; under: Mesh[] }
+export type Human = { parts: Mesh[]; under: Mesh[]; mannequin?: Mesh }
 const names = ['人体', '眼睛', '眉毛', '睫毛', '头发']
 const materials: Material[] = ['skin', 'eyes', 'brows', 'brows', 'hair']
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
@@ -693,13 +693,19 @@ export function wearing(model: Human, look: Garment[]): Mesh[] {
   // 针织、方领裙的腋窝处由衣片覆盖。领口处保留身体截面，避免空洞。
   const coveredArmhole = sleeves && !!top && !/衬衫/.test(top.name)
   const [skin, ...other] = model.parts
+  const plain = skin.material === 'clay' ? model.mannequin : undefined
+  if (plain && !look.length) return [plain]
+  const relaxed = plain && !top && !long && !slot('包袋')
   const flags =
     (long ? 1 : 0) |
     (sleeves ? 2 : 0) |
     (pants ? 4 : 0) |
     (shoes ? 8 : 0) |
     (coveredChest ? 16 : 0) |
-    (coveredArmhole ? 32 : 0)
+    (coveredArmhole ? 32 : 0) |
+    (top ? 64 : 0) |
+    (bottom ? 128 : 0) |
+    (relaxed ? 256 : 0)
   const bodies = coveredBodies.get(model) ?? new Map<number, Mesh>()
   let visibleBody = bodies.get(flags)
   if (!visibleBody) {
@@ -708,10 +714,18 @@ export function wearing(model: Human, look: Garment[]): Mesh[] {
       const j = id * vertexFloats,
         y = points[j + 1] + 0.5,
         x = Math.abs(points[j])
+      if (model.mannequin) {
+        const torso = (skin.armWeights?.[id] ?? 0) < 28
+        const upperLimit = points[j + 2] < 0 ? 0.765 : 0.718
+        if (torso && (top || !plain) && y > 0.565 && y < upperLimit) return true
+        if (torso && (bottom || !plain) && y > (pants ? 0.135 : 0.34) && y < 0.565) return true
+        if (shoes && y < 0.056) return true
+        if (plain && !top && !long && y > 0.37) return false
+      }
       if (y < 0.37) return (!!shoes && y < 0.046) || (pants && y > 0.092)
       if (y > 0.825) return false
       if (coveredArmhole && y > 0.709 && y < 0.768 && x > 0.038 && points[j + 2] > 0.01) return true
-      if (coveredChest && y > 0.705 && y < (x > 0.043 ? 0.8 : 0.778) && points[j + 2] > 0)
+      if (coveredChest && (!plain || top) && y > 0.705 && y < (x > 0.043 ? 0.8 : 0.778) && points[j + 2] > 0)
         return true
       if (sleeves && y > (long ? 0.495 : 0.705) && x > 0.055) return true
       return false
@@ -724,11 +738,12 @@ export function wearing(model: Human, look: Garment[]): Mesh[] {
       if (!hide(a) || !hide(b) || !hide(c)) kept.push(a, b, c)
     }
     visibleBody = { ...skin, indices: Uint16Array.from(kept) }
+    if (relaxed) visibleBody.restUpper = plain.vertices
     bodies.set(flags, visibleBody)
     coveredBodies.set(model, bodies)
   }
   const visible = [visibleBody, ...other]
-  if (!top) visible.push(model.under[0])
-  if (!bottom) visible.push(model.under[1])
+  if (!top && !plain) visible.push(model.under[0])
+  if (!bottom && !plain) visible.push(model.under[1])
   return visible
 }

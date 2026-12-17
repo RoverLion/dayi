@@ -91,6 +91,13 @@ async function landmarks(input: ImageData) {
 
 export function PortraitSettings({ model }: { model: Model }) {
   // 切换骨架或离开时使上一次选图失效，避免迟到的识别结果落在另一张脸上。
+  if (isClay(model)) {
+    return (
+      <View style={ui.block}>
+        <Text style={ui.sub}>白模为光面人台，切回女模或男模查看脸型和发型。</Text>
+      </View>
+    )
+  }
   return <PortraitEditor key={template(model)} model={model} />
 }
 
@@ -214,27 +221,22 @@ function PortraitEditor({ model }: { model: Model }) {
           {status}
         </Text>
       )}
-      {isClay(model) && <Text style={ui.sub}>白模只展示几何轮廓。</Text>}
       {!busy && face?.enabled !== false && (
         <>
           <Text style={ui.t} accessibilityLiveRegion="polite">
             脸型 · {shape}
           </Text>
           <Choice options={shapes} value={shape} on={(v) => customize(hair, v)} />
-          {!isClay(model) && (
-            <>
-              <Text style={ui.t} accessibilityLiveRegion="polite">
-                发型 · {hair}
-              </Text>
-              <Choice options={styles} value={hair} on={(v) => customize(v, shape)} />
-              {face?.fit && (
-                <Text style={ui.sub}>
-                  {face.suggestion
-                    ? '按可见发量建议' + face.suggestion + '，可自行调整。'
-                    : '照片里的发型不够明确，请手选接近的样式。'}
-                </Text>
-              )}
-            </>
+          <Text style={ui.t} accessibilityLiveRegion="polite">
+            发型 · {hair}
+          </Text>
+          <Choice options={styles} value={hair} on={(v) => customize(v, shape)} />
+          {face?.fit && (
+            <Text style={ui.sub}>
+              {face.suggestion
+                ? '按可见发量建议' + face.suggestion + '，可自行调整。'
+                : '照片里的发型不够明确，请手选接近的样式。'}
+            </Text>
           )}
         </>
       )}

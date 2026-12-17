@@ -199,7 +199,7 @@ export function stand(
   carrying = false,
   skirt = false,
 ): Mesh {
-  if (mesh.slot === '背景') return mesh
+  if (mesh.slot === '背景' || mesh.rest) return mesh
   const v = mesh.vertices.slice()
   const bag = mesh.slot === '包袋'
   const pants = mesh.slot === '下装' && !mesh.skirt
@@ -272,12 +272,20 @@ export function stand(
       X += dx * (Math.cos(turn) - 1) + dz * Math.sin(turn)
       Z += dz * (Math.cos(turn) - 1) - dx * Math.sin(turn)
     }
+    // 只给人台穿下装或鞋时，腰以下跟随衣片，上半身和双手留在自然下垂的原站姿。
+    if (mesh.restUpper) {
+      const arm = (mesh.armWeights?.[j / S] ?? 0) / 255
+      const mix = Math.max(arm, ramp(h, 0.589, 0.697))
+      X += (mesh.restUpper[j] + sign * arm * 0.008 - X) * mix
+      Y += (mesh.restUpper[j + 1] + 0.5 - Y) * mix
+      Z += (mesh.restUpper[j + 2] - Z) * mix
+    }
     v[j] = X
     v[j + 1] = Y - 0.5
     v[j + 2] = Z
     v[j + 3] = v[j + 4] = v[j + 5] = 0
   }
-  relaxHands(mesh, v)
+  if (!mesh.restUpper) relaxHands(mesh, v)
   calculateNormals(v, mesh.indices)
   if (mesh.sleeveOffset && figure) {
     // 上臂和衣身是独立裁片。靠近肩缝逐渐切换到同一弧面法线，保留袖管的真实褶皱。

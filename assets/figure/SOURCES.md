@@ -4,7 +4,19 @@
 
 两套人体网格、发型、眉睫、眼球和基础肤色来源为 [MakeHuman 核心素材](https://github.com/makehumancommunity/makehuman/blob/master/LICENSE.md) 和 [MakeHuman System Assets](https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html) 中的 CC0 版本。原作者及贡献者包括 MakeHuman Community、Data Collection AB、Joel Palmius、Jonas Hauquier、Manuel Bastioni。参见 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。没有打包 MakeHuman 应用程序、插件或用户上传的社区衣物。
 
-## 重新生成
+## 光面人台与试穿身体
+
+女模网格取自 [Mint Store Display Mannequin](https://mint.gg/free-3d-models/store-display-mannequin)，模型页标注 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。男模用同一网格调整肩、胸、腰、髋和四肢比例。原始 GLB 的 SHA256 为 `e6378e53bdef3fe54d19cc72eeb51997597ff726a9cdada1f704554d93d7497d`。在项目根目录运行以下命令可离线重新生成。
+
+```sh
+node scripts/compile-store.cjs /path/to/store-display-mannequin.glb
+```
+
+脚本先校验输入，合并纹理拆点，移除底座和支架，补齐脚底，计算手臂权重。生成的 `storeFemale.json` 和 `storeMale.json` 各有 8,399 个顶点、16,794 个三角面。每个顶点占 14 字节，位置为有符号小端 16 位整数，按身高归一化并乘以 29000，字节 10 为手臂权重。第二段保存小端 16 位三角形索引。
+
+白模直接显示人台。彩色男女模使用同一身体，保留下列 MakeHuman 素材的头部、眼睛、发型及手部，沿颈部和前臂接合。全身预览不读取外部候选头模或远端模型。
+
+## 重新生成头部和手部的源网格
 
 运行应用只需要本目录的 JSON 和 PNG。重新生成时在项目外准备一个空素材目录。将下列文件放在同一级目录，保留大小写。
 

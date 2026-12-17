@@ -70,7 +70,7 @@ const fragment = `
 precision highp float;
 const float lens=${studioLens};
 uniform sampler2D cloth,lightDepth,viewDepth,skinDetail;
-uniform bool shadows,contacts,fineShadow;
+uniform bool shadows,contacts,fineShadow,parallelFeet;
 uniform float phase;
 uniform vec2 pixel,scale;
 float hairAlpha(vec4 sampleColor,vec4 mapping,vec3 point){
@@ -140,7 +140,8 @@ void main(){
    float shade=.076*exp(-dot(pool,pool))+.071*exp(-dot(ground*vec2(3.86,15.),ground*vec2(3.86,15.)));
    for(int i=0;i<2;i++){
      vec2 foot=i==0?vec2(-.060,-.006):vec2(.044,.093);
-     float swivel=camera.x+(i==0?-.175:.23);
+     if(parallelFeet)foot=vec2(i==0?-.054:.054,.008);
+     float swivel=camera.x+(parallelFeet?0.:(i==0?-.175:.23));
      for(int mark=-2;mark<=2;mark++){
        float along=float(mark)*.028;
        float z=cr*foot.y-sr*foot.x+cos(swivel)*along;
@@ -184,6 +185,15 @@ void main(){
  vec3 lit=albedo*uv.w*(ambient+vec3(.337,.33,.314)*diffuse)+vec3(.091,.08,.066)*edge;
  ${portraitLight} else if(textile>0){
    lit=dressLight(N,light,textile<=2?base:albedo,edge,rim,bounce);
+ }else if(kind==7){
+   vec3 panel=normalize(vec3(-.61,.69,.51));
+   vec3 reflected=reflect(vec3(0.,0.,-1.),N);
+   float sky=.5+.5*dot(N,panel);
+   float sideLight=max(0.,dot(N,normalize(vec3(.78,.29,-.48))));
+   float wide=pow(max(0.,dot(reflected,panel)),5.);
+   float strip=pow(max(0.,dot(reflected,normalize(vec3(.86,.36,-.27)))),8.);
+   lit=vec3(.472,.498,.536)+vec3(.312,.311,.303)*sky*sky+.066*fill+.071*sideLight;
+   lit+=(.119*wide+.078*strip+.042*rim)*vec3(1.,.99,.97);
  }else if(kind==8){
    float grain=fract(sin(dot(floor(loom*1450.),vec3(12.98,78.23,37.72)))*43758.54);
    lit=lit*(.995+.036*(grain-.5))+.022*rim+.012*glint;
@@ -194,13 +204,14 @@ void main(){
  }
  if(contacts && kind!=3 && kind!=4){
    float ao=contact(N);
-   lit*=1.-ao*(kind==1?vec3(.37,.42,.43):vec3(.84,.82,.78));
+   lit*=1.-ao*(kind==7?.51:1.)*(kind==1?vec3(.37,.42,.43):vec3(.84,.82,.78));
  }
  if(shadows&&kind!=3&&kind!=4) {
     float ct=cos(camera.y),st=sin(camera.y);
     vec3 worldN=vec3(N.x,N.y*ct+N.z*st,N.z*ct-N.y*st);
     float softSkin=(kind==1||kind==7)?smoothstep(.29,.328,loom.y)*(1.-smoothstep(.359,.403,loom.y)):0.;
     float shade=softShadow(lightSpace*.5+.5,worldN,fineShadow,softSkin);
+    if(kind==7) shade*=.4;
     vec3 absorption=kind==1?vec3(.163,.208,.232):vec3(.307,.299,.279);
     lit*=1.-shade*absorption*(.32+.68*diffuse);
  }
@@ -295,6 +306,7 @@ export function studio(gl: GL) {
     }
     gl.activeTexture(gl.TEXTURE0)
   }
+  const parallelFeet = u('parallelFeet')
   const kind = u('kind')
   const kinds = ['cloth', 'skin', 'hair', 'eyes', 'brows', 'leather', 'wool', 'clay']
   function upload(input: Mesh, shape?: Figure, coat = false, bag = false, skirt = false) {
@@ -451,6 +463,7 @@ export function studio(gl: GL) {
       gl.uniform1f(phase, sampleIndex)
       gl.uniform2f(scale, (2 * s) / w, (2 * s) / h)
       gl.uniform3f(camera, yaw, tilt, focus)
+      gl.uniform1i(parallelFeet, meshes.some((m) => m.rest) ? 1 : 0)
       gl.uniform1i(backdrop, 0)
       // 深度预绘期间所有采样器只读取材质，避免同一张贴图同时读写。
       gl.uniform1i(depth, 0)

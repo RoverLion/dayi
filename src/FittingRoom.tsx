@@ -1,3 +1,4 @@
+import { fitStudioGarment } from './studioForm'
 import { clayModel, figureProfile, isClay, wearing, type Model } from './human'
 import type { Raster } from './vision'
 import { loadHuman, loadWeaves } from './models'
@@ -141,7 +142,8 @@ export function Viewer({
     version?: string
   }>()
   const weave = useMemo(() => loadWeaves().catch(() => undefined), [])
-  const personal = usePersonalFace(model)
+  const face = usePersonalFace(model)
+  const personal = isClay(model) ? undefined : face
   const selectedModel = isClay(model) ? '白模' : model
   const base = useMemo(
     () =>
@@ -155,7 +157,8 @@ export function Viewer({
     [figure, model, personal],
   )
   const layered = look.some((g) => g.slot === '外套')
-  const cache = useMemo(() => new WeakMap<Garment, Mesh>(), [figure, layered])
+  const bareWaist = isClay(model) && !look.some((g) => g.slot === '上衣')
+  const cache = useMemo(() => new WeakMap<Garment, Mesh>(), [figure, layered, bareWaist])
   const ready = useCallback((gl: GL) => {
     try {
       setCtx(studio(gl))
@@ -193,6 +196,8 @@ export function Viewer({
           const pic = pictures[i]
           if (!pic) missing.push(g.name)
           const mesh = tailor(figure, g, pic, layered)
+          if (human?.mannequin && (g.slot !== '下装' || bareWaist))
+            fitStudioGarment(human.parts[0], mesh, figure)
           if (pic) cache.set(g, mesh)
           items.push(mesh)
         }
@@ -214,7 +219,7 @@ export function Viewer({
     return () => {
       live = false
     }
-  }, [base, cache, figure, look, layered, weave, personal])
+  }, [base, cache, figure, look, layered, bareWaist, weave, personal])
   const viewing =
     state?.for === look && state.shape === figure && state.version === personal?.version
   const [paintedVersion, setPaintedVersion] = useState<string>()
@@ -397,7 +402,7 @@ export function Viewer({
             {!viewing
               ? '换装中…'
               : inspect
-              ? (personal?.fit ? '本人脸模' : personal ? '自选预设' : '默认脸模')
+              ? (isClay(model) ? '基础白模' : personal?.fit ? '本人脸模' : personal ? '自选预设' : '默认脸模')
               : look.length
               ? look.length + ' 件上身'
               : isClay(model)

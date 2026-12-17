@@ -34,6 +34,8 @@ type Surface = (
 ) => void
 export type Material = 'skin' | 'hair' | 'eyes' | 'brows' | 'cloth' | 'leather' | 'wool' | 'clay'
 export type Mesh = {
+  rest?: boolean
+  restUpper?: Float32Array
   garment?: Garment
   clothUV?: Float32Array
   // 圆周展开时后缝复制的第二列顶点，前一个顶点属于同一位置的另一侧。

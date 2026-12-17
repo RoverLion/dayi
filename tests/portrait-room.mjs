@@ -36,7 +36,7 @@ try {
     const canvas = page.locator('canvas').first()
     return decode(await canvas.screenshot({ path: 'screenshots/portrait-room-' + tag + '.png' }))
   }
-  // 两张测试头像均取自项目的合成模特图集。界面用同一相机比较白模的光影与轮廓。
+  // 两张测试头像均取自项目的合成模特图集，走实际选图和本机人脸检测流程。
   const { width, height, channels, data } = decode(readFileSync('assets/figure/portrait.png'))
   async function fit(mode) {
     const row = (width * channels) / 2
@@ -57,6 +57,68 @@ try {
     await see('已拟合本人脸模 · ' + mode)
   }
 
+  function changedPixels(a, b, left, right, top, bottom) {
+    assert.equal(a.width, b.width)
+    assert.equal(a.height, b.height)
+    let count = 0
+    for (let y = Math.round(a.height * top); y < a.height * bottom; y++) {
+      for (let x = Math.round(a.width * left); x < a.width * right; x++) {
+        const pixel = y * a.width + x
+        for (let c = 0; c < 3; c++) {
+          if (Math.abs(a.data[pixel * a.channels + c] - b.data[pixel * b.channels + c]) > 4) {
+            count++
+            break
+          }
+        }
+      }
+    }
+    return count
+  }
+
+  async function claySide(tag) {
+    await tap('白模')
+    await see('白模为光面人台，切回女模或男模查看脸型和发型。')
+    await see('基础白模')
+    await see('90°')
+    return capture(tag)
+  }
+
+  async function compareSide(mode, tag) {
+    // 保持同一发型和机位，避免发束变化被误判为照片已改变五官。
+    await tap('原发型')
+    await see('发型 · 原发型')
+    await see('脸型 · 照片轮廓')
+    await tap('侧面')
+    await see('90°')
+    await see('本人脸模')
+    const mine = await capture(tag + '-side')
+    const clayTag = mode === '女模' ? 'clay' : 'male-clay'
+    const clay = await claySide(clayTag)
+
+    // 从真人页切换对比模式，白模页只展示光面人台，不依赖脸型编辑控件。
+    await tap(mode)
+    await see('本人脸模')
+    await tap('对比默认脸模')
+    await see('默认脸模')
+    await see('90°')
+    const base = await capture(tag + '-side-default')
+    const plain = await claySide(clayTag + '-default')
+
+    // 侧视时鼻尖朝右。只检查眼鼻、嘴和下巴，避开头发、衣领和浮动按钮。
+    const face = changedPixels(mine, base, 0.56, 0.84, 0.39, 0.71)
+    const mannequin = changedPixels(clay, plain, 0.22, 0.84, 0.18, 0.74)
+    assert.ok(face > 100, mode + '本人侧脸与默认五官没有明显差异，变化像素 ' + face)
+    assert.equal(mannequin, 0, mode + '切换本人脸模后改变了光面白模')
+
+    await tap(mode)
+    await see('默认脸模')
+    await tap('切回本人脸模')
+    await see('本人脸模')
+    await tap('正面')
+    await see('0°')
+    return { face, mannequin }
+  }
+
   await page.goto(origin, { waitUntil: 'networkidle' })
   await tap('试穿这套')
   await tap('右转')
@@ -74,6 +136,7 @@ try {
   await tap('恢复默认')
   await see('脸型 · 原脸型')
   await fit('女模')
+  const female = await compareSide('女模', 'female')
   await see('脸型 · 照片轮廓')
   await tap('圆脸')
   await tap('盘发')
@@ -83,25 +146,9 @@ try {
   await see('发型 · 盘发')
   await capture('female')
   await page.screenshot({ path: 'screenshots/portrait-room-phone.png' })
-  await tap('白模')
-  await see('白模只展示几何轮廓。')
-  await tap('侧面')
-  await see('90°')
-  const mine = await capture('clay')
-  await tap('对比默认脸模')
-  await see('默认脸模')
-  const base = await capture('clay-default')
-  let changed = 0
-  for (let y = Math.round(mine.height * 0.2); y < mine.height * 0.78; y++)
-    for (let x = Math.round(mine.width * 0.25); x < mine.width * 0.85; x++) {
-      const k = (y * mine.width + x) * mine.channels
-      if (Math.abs(mine.data[k] - base.data[k]) > 4) changed++
-    }
-  assert.ok(changed > 100, '白模侧脸没有实际变化')
-  await tap('切回本人脸模')
   await tap('男模')
-  await tap('正面')
   await fit('男模')
+  const male = await compareSide('男模', 'male')
   await tap('短寸')
   await tap('长脸')
   await capture('male')
@@ -131,8 +178,8 @@ try {
   assert.equal(await page.getByText('切回本人脸模').count(), 0)
   assert.deepEqual(errors, [])
   console.log(
-    '照片建脸入口、男女人像独立、白模侧脸变化、对比、移除、机位恢复和刷新清理通过',
-    changed,
+    '照片建脸、男女侧脸对比、光面白模独立、移除、机位恢复和刷新清理通过',
+    { female, male },
   )
 } finally {
   await browser?.close()
