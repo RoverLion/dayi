@@ -76,10 +76,11 @@ npm.cmd run preview
 
 ## 本机照片生成脸模
 
-1. 首次在搭衣项目目录运行 `npm run local:face`，或通过下方 `local:setup` 一起安装。脚本从 Google 模型库与 jsDelivr 获取 [MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker?tab=Web) 及固定版 Web 运行库，逐文件核对 SHA-256。预览服务只开放 `/face/` 下的模型与运行库白名单。日常使用无需联网。
+1. 首次在搭衣项目目录运行 `npm run local:face`，或通过下方 `local:setup` 一起安装。脚本从 Google 模型库与 jsDelivr 获取 [MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker?tab=Web) 、[头发分割模型](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter)及固定版 Web 运行库，逐文件核对 SHA-256。预览服务只开放 `/face/` 下的模型与运行库白名单。日常使用无需联网。
 2. 用 `npm run build:web` 和 `npm run preview` 打开本机网页，从「试穿这套」进入「照片建脸」，选择本人单人正面近照。镜头与眼睛同高，保持自然闭口、光线均匀，避开遮挡和强侧光。拖动旋转特写，点「对比默认脸模」查看差异，点「完成」回到原来的穿搭和机位。「体型设置」保留原入口。识别无需启动图生图服务。Expo 开发服务器、Android 与 iOS 原生端暂未连接这个检测器。
-3. 浏览器提取 478 个标记点，按双眼扶正，在鼻根、鼻梁、鼻尖、颧部、双颊、嘴唇和下巴周围采样相对深度，约束下颌、眼角与面中部的局部网格。眼睑、眉睫和眼球同步调整，白模仅应用几何差异。单张照片无法恢复真实侧脸、完整头骨和发型。
-4. 每种基础骨架在页面内存中各保留一份拟合参数及面部纹理。原照和关键点不写入档案，也不发送给推理服务。更换、切换或移除脸模会取消旧任务并清空网页成图缓存。刷新页面、清空本机资料会同时移除两份脸模。开启本机 AI 后，当前视角的三维引导图包含拟合后的脸。个人模式直接从当前头部编码，绕过服务端的头部参考与成图缓存。主动下载保存的文件由用户管理。
+3. 浏览器直接解码照片，提取 478 个标记点，按双眼扶正。`src/faceShape.ts` 按颧弓至下巴的六个截面比较照片与男女底模，驱动侧缘和颏高。轮廓不完整时退回局部比例拟合。`src/faceFit.ts` 另行估计鼻梁、双颊、唇线和下巴的局部起伏，眼睑、眉睫和眼球同步调整。
+4. 本机 Web 的头发分割从耳侧、下颌和颈部的发量分布估计发型，权重缺失或判断不充分时保留手选。女模支持原发型、低马尾、齐肩短发和盘发，男模支持原发型、短寸和蓬松短发。白模隐藏头发。三端可手选鹅蛋脸、圆脸、方脸、长脸和心形脸。切换预设保留照片五官，选择「照片轮廓」恢复拟合。单照无法恢复真实侧脸、完整头骨和发型。
+5. 每种基础骨架在页面内存中各保留一份拟合参数及面部纹理。原照和关键点不写入档案，也不发送给推理服务。换造型会取消旧任务，精渲缓存按照片会话序号、脸型和发型区分，切回同一组合可复用。更换或移除照片会清空网页成图缓存。刷新页面、清空本机资料会同时移除两份脸模。开启本机 AI 后，当前视角的三维引导图包含拟合后的脸。个人模式直接从当前头部编码，绕过服务端的头部参考与成图缓存。主动下载保存的文件由用户管理。
 
 ## 臂围与袖管
 
@@ -115,7 +116,7 @@ npm.cmd run preview
 
 ## 开发验证
 
-准备好脸模文件和网页导出后，运行 `node tests/portrait-room.mjs` 验证照片建脸入口、男女分开保存、白模侧脸差异、对照和清除。运行 `node tests/face-preview.mjs` 验证本机检测、无脸与多人拒绝、换装、旋转和移除。运行 `node tests/face-preview.mjs --male` 另验男模拟合及切换模特后的恢复。运行下方真实推理测试生成合成棚拍样例后，可在 PowerShell 设置 `$env:DAYI_FACE_AI='1'` 再运行该测试，验证更换合成人像后经本机 AI 出图。测试截图只使用合成素材。
+准备好脸模文件和网页导出后，运行 `node tests/portrait-room.mjs` 验证照片建脸入口、男女分开保存、白模侧脸差异、对照和清除。运行 `node tests/face-preview.mjs` 验证本机检测、无脸与多人拒绝、换装、旋转和移除。运行 `node tests/face-preview.mjs --male` 另验男模拟合及切换模特后的恢复。运行下方真实推理测试生成合成棚拍样例后，可在 PowerShell 设置 `$env:DAYI_FACE_AI='1'` 再运行该测试，验证更换合成人像后经本机 AI 出图。启动本机推理后，运行 `node tests/portrait-cache.mjs` 验证换脸型或发型时更新引导图，切回同一组合时复用成图。测试截图只使用合成素材。
 
 网页导出并启动本机推理服务后运行 `node tests/accessories-preview.mjs`，验证 357° 机位的小号手提包和复古慢跑鞋，对比引导图与精修图的可见区域，再实际导入两张单品照试穿。截图保存到 `screenshots/accessories-after*.png`。
 

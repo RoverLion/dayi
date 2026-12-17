@@ -1,4 +1,5 @@
 import { route } from './tryon.mjs'
+import { hairModel } from './face.mjs'
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -8,6 +9,7 @@ const detectorRoot = fileURLToPath(new URL('../.local-ai/face/', import.meta.url
 const faceFiles = new Set([
   'face.mjs',
   'face_landmarker.task',
+  hairModel.name,
   'vision_bundle.mjs',
   'vision_wasm_internal.js',
   'vision_wasm_internal.wasm',

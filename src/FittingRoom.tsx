@@ -25,6 +25,7 @@ import { proportions, tailor, whiteModel, type Mesh } from './tailor'
 import { Btn, Title, Hit, ItemImage, Link, ui, subtle, ink, red, green, paper, fog } from './ui'
 import { StudioPhoto, useStudioPhoto, photoModes } from './StudioPhoto'
 import { usePersonalFace } from './FaceModel'
+import { applyHairStyle } from './hairStyle'
 import { applyPortrait } from './faceFit'
 import { LocalProgress } from './LocalProgress'
 
@@ -137,7 +138,7 @@ export function Viewer({
     missing: string[]
     for: Garment[]
     shape: typeof figure
-    version?: number
+    version?: string
   }>()
   const weave = useMemo(() => loadWeaves().catch(() => undefined), [])
   const personal = usePersonalFace(model)
@@ -145,7 +146,11 @@ export function Viewer({
   const base = useMemo(
     () =>
       loadHuman(figure, model)
-        .then((human) => (personal ? applyPortrait(human, personal.fit, model) : human))
+        .then((human) => {
+          if (!personal) return human
+          applyPortrait(human, personal.fit, model, personal.shape)
+          return applyHairStyle(human, personal.hair, model)
+        })
         .catch(() => undefined),
     [figure, model, personal],
   )
@@ -212,7 +217,7 @@ export function Viewer({
   }, [base, cache, figure, look, layered, weave, personal])
   const viewing =
     state?.for === look && state.shape === figure && state.version === personal?.version
-  const [paintedVersion, setPaintedVersion] = useState<number>()
+  const [paintedVersion, setPaintedVersion] = useState<string>()
   const focus = inspect
     ? 0.402
     : { 上衣: 0.19, 下装: -0.16, 外套: 0.13, 连衣裙: 0, 包袋: -0.15, 鞋履: -0.4 }[active] *
@@ -392,7 +397,7 @@ export function Viewer({
             {!viewing
               ? '换装中…'
               : inspect
-              ? (personal ? '本人脸模' : '默认脸模')
+              ? (personal?.fit ? '本人脸模' : personal ? '自选预设' : '默认脸模')
               : look.length
               ? look.length + ' 件上身'
               : isClay(model)
@@ -689,7 +694,7 @@ export function FittingRoom({
         back={back}
         extra={
           <View style={ui.row}>
-            {Platform.OS === 'web' && <Link text="照片建脸" on={portrait} />}
+            <Link text={Platform.OS === 'web' ? '照片建脸' : '脸型发型'} on={portrait} />
             <Link text="体型设置" on={settings} />
           </View>
         }

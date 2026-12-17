@@ -41,6 +41,7 @@ export type Mesh = {
   armWeights?: Uint8Array
   sleeveOffset?: number
   shortHair?: boolean
+  hairStyle?: import('./hairStyle').HairStyle
   skirt?: boolean
   material?: Material
   slot: string

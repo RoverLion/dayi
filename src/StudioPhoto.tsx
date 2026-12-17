@@ -25,7 +25,7 @@ type Props = {
   model: Model
   look: Garment[]
   figure: Figure
-  faceVersion?: number
+  faceVersion?: string
   degrees: number
   tilt: number
   portrait: boolean

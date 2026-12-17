@@ -4,6 +4,7 @@ import { sceneKey } from './src/studioCache'
 import { cancelStudio, studioTask, subscribeStudio } from './src/studioJobs'
 import React, { useEffect, useRef, useState } from 'react'
 import {
+  Platform,
   StatusBar,
   View,
   Text,
@@ -533,7 +534,7 @@ function Main() {
     if (page === '脸模')
       return (
         <>
-          <Title text="照片建脸" back={pop} extra={<Link text="完成" on={pop} />} />
+          <Title text={Platform.OS === 'web' ? '照片建脸' : '脸型与发型'} back={pop} extra={<Link text="完成" on={pop} />} />
           <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 35 : 12 }}>
             <View style={wide ? { flex: 1.12 } : null}>
               <Viewer inspect {...{ model, setModel, data, wide }} look={fitted} active="上衣" />
@@ -541,7 +542,7 @@ function Main() {
             <View style={[wide && ui.flex, { gap: 12 }]}>
               <PortraitSettings model={model} />
               <Text style={ui.sub}>
-                拖动查看侧脸。切到白模可检查五官轮廓，切回男模或女模查看肤色。单张正面照无法还原完整侧脸和发型。
+                拖动查看侧脸和后脑。白模隐藏头发，方便检查脸型。发型使用三维预设，侧脸深度为估计值。
               </Text>
             </View>
           </View>

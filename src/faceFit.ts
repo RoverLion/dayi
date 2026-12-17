@@ -1,11 +1,13 @@
 import { isClay, isMale, type Human, type Model } from './human.ts'
 import { portraitTone } from './skin.ts'
 import { calculateNormals, vertexFloats as stride } from './tailor.ts'
+import { contourFor, measureContour, shapeVertex, type FaceShape } from './faceShape.ts'
 import type { Raster } from './vision'
 
 type Landmark = { x: number; y: number; z: number }
 type Tone = [number, number, number]
 export type FaceFit = {
+  contour?: number[]
   texture: Raster
   skin: Tone
   shape: {
@@ -22,6 +24,8 @@ export type FaceFit = {
     chinDepth: number
     chinWidth: number
     eyeSlope: number
+    aperture: number
+    brow: number
     noseY: number
     lips: number
     lipY: number
@@ -197,7 +201,12 @@ export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
 
   // 比例限制在当前头型可承受的范围内。面宽与眼距独立，避免鼻梁跟着双眼一起变宽。
   const corner = (index: number) => clamp((mouth - p[index].y) * eyeSpan * 0.72, -0.0024, 0.0024)
+  const contour = measureContour(p)
+  const opening = (p[145].y - p[159].y + p[374].y - p[386].y) / 2
+  const arch = -(p[105].y + p[66].y + p[334].y + p[296].y) / 4
   const shape = {
+    aperture: contour && opening > 0.055 ? clamp((opening - 0.127) * 4.6, -0.16, 0.24) : 0,
+    brow: contour && arch > 0.2 ? clamp((arch - 0.44) * eyeSpan * 0.62, -0.0025, 0.0025) : 0,
     width: clamp((faceWidth / faceHeight - 0.824) * 0.38, -0.062, 0.06),
     jaw: clamp((jawWidth / faceWidth - 0.78) * 0.43, -0.09, 0.095),
     chin: clamp((p[152].y - mouth - 0.62) * 0.017, -0.003, 0.003),
@@ -297,7 +306,7 @@ export function fitPortrait(points: Landmark[], raw: Raster): FaceFit {
       }
     }
   }
-  return { texture, skin, shape }
+  return { texture, skin, shape, ...(contour ? { contour } : {}) }
 }
 
 // 沿用着色器以左右半区区分头型的约定，每份人像单独分配纹理，不写入公共图集。
@@ -322,22 +331,42 @@ function faceAtlas(fit: FaceFit, male: boolean): Raster {
 }
 
 // 仅对刚创建的人体网格执行一次。眼睑、眼球、睫毛与眉片共用相同的空间变换。
-export function applyPortrait(human: Human, fit: FaceFit, model: Model): Human {
+export function applyPortrait(
+  human: Human,
+  fit: FaceFit | undefined,
+  model: Model,
+  shape: FaceShape = fit ? '照片轮廓' : '原脸型',
+): Human {
   const male = isMale(model)
   const white = isClay(model)
   const eyeY = male ? 0.92985 : 0.92982
   const lipY = male ? 0.888 : 0.8902
-  const f = fit.shape
+  const contour = contourFor(shape, fit?.contour, male)
+  if (!fit && !contour) return human
+  const f = fit?.shape
   const reference = portraitTone(human.parts[0].texture, male)
-  const color = fit.skin.map((v, k) => clamp(v / reference[k], 0.3, 1.24))
+  const color = fit?.skin.map((v, k) => clamp(v / reference[k], 0.3, 1.24))
   for (let part = 0; part < Math.min(4, human.parts.length); part++) {
     const mesh = human.parts[part]
-    if (part === 0 && !white) mesh.texture = faceAtlas(fit, male)
+    if (fit && part === 0 && !white) mesh.texture = faceAtlas(fit, male)
     const v = mesh.vertices
     for (let i = 0; i < v.length; i += stride) {
       const x = v[i],
         y = v[i + 1] + 0.5,
         z = v[i + 2]
+      if (contour) shapeVertex(v, i, contour, male)
+      // 束发后耳廓完全外露，将底模夸张的外翻收回。耳根随颧侧一起移动。
+      if (contour && part === 0 && y > 0.894 && y < 0.95) {
+        const ear =
+          smooth(0.039, 0.052, Math.abs(x)) *
+          smooth(-0.019, -0.008, z) *
+          smooth(0.021, 0.005, z) *
+          smooth(0.894, 0.913, y) *
+          smooth(0.95, 0.934, y)
+        v[i] -= Math.sign(x) * 0.0033 * ear
+        v[i + 1] -= (y - 0.922) * 0.13 * ear
+      }
+      if (!f || !color) continue
       if (!white && !part) {
         const amount = smooth(0.2, 0.55, v[i + 6])
         for (let k = 0; k < 3; k++) v[i + 6 + k] *= mix(1, color[k], amount)
@@ -354,19 +383,25 @@ export function applyPortrait(human: Human, fit: FaceFit, model: Model): Human {
       const chin = bell((y - 0.872) / 0.011) * bell(x / 0.024)
       const shift =
         Math.sign(x) *
-        (0.0183 * f.spacing + (side - 0.0183) * f.eye) *
+        (0.0183 * (fit?.contour ? 0 : f.spacing) + (side - 0.0183) * f.eye) *
         smooth(0, 0.009, side) *
         orbit
       const lowerJaw = bell((y - 0.88) / 0.009) * bell((side - 0.017) / 0.012)
       const breadth =
-        f.width * cheek + f.jaw * jaw + f.nose * nose + f.lips * mouth + f.chinWidth * lowerJaw
+        f.nose * nose +
+        f.lips * mouth +
+        (contour ? 0 : f.width * cheek + f.jaw * jaw + f.chinWidth * lowerJaw)
       v[i] += front * (x * breadth + shift)
       // 女模和男模的基础唇缝分别向下和向上弯曲。先消除模板偏移，再按本人左右嘴角校准。
       const corner = (x < 0 ? f.leftCorner : f.rightCorner) + (male ? -0.00094 : 0.00128)
       const lipBand = bell((y - lipY) / 0.009)
       const line = f.lipY * smooth(0.026, 0.014, side) - corner * cornerWeight(side / eyeSpan)
-      const lid = f.eyeSlope * eyeSlopeWeight(side) * eyeBand
-      v[i + 1] -= front * (f.chin * chin + f.noseY * nose + line * lipBand - lid)
+      // 眼睑开合、眉峰高度与眼角斜率独立；眼球、眉睫和皮肤共用同一变换。
+      const eyeMask = bell((side - 0.0183) / 0.012)
+      const aperture = (y - eyeY) * f.aperture * smooth(0.011, 0.003, Math.abs(y - eyeY))
+      const brow = f.brow * bell((y - eyeY - 0.015) / 0.006)
+      const lid = f.eyeSlope * eyeSlopeWeight(side) * eyeBand + eyeMask * (aperture + brow)
+      v[i + 1] -= front * ((contour ? 0 : f.chin * chin) + f.noseY * nose + line * lipBand - lid)
       // 在原头模空间里分区位移，眼球、眉睫和皮肤共用同一组连续权重。
       const bridge = bell(x / 0.008) * bell((y - 0.92) / 0.012)
       const malar = bell((side - 0.024) / 0.012) * bell((y - 0.909) / 0.014)

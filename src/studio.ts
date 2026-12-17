@@ -389,7 +389,7 @@ export function studio(gl: GL) {
     withSkirt = false
   let withCoat = false,
     carrying = false
-  const layers = new Map<boolean, ReturnType<typeof hairCloud>>()
+  const layers = new Map<string, ReturnType<typeof hairCloud>>()
   const fibers = splatLayer(gl, studioLens)
   let merged: ReturnType<typeof combineClouds>,
     lastHair: ReturnType<typeof combineClouds>,
@@ -461,8 +461,11 @@ export function studio(gl: GL) {
       }
       const hair = meshes.find((m) => m.material === 'hair')
       const short = hair?.shortHair === true
-      if (hair && !layers.has(short)) layers.set(short, poseHair(hairCloud(short)))
-      const cloud = hair && layers.get(short)
+      const styleKey = `${short}:${hair?.hairStyle ?? '原发型'}`
+      if (hair && !layers.has(styleKey)) {
+        layers.set(styleKey, poseHair(hairCloud(short, hair.hairStyle)))
+      }
+      const cloud = hair && layers.get(styleKey)
       // 静止近景将针织纤维和发丝一起深度排序，拖动时只画发丝。绒面不用独立阴影图。
       const top = meshes.find((m) => m.slot === '上衣')
       const wool = top && settled && zoom > 1.35 ? loaded.get(top)?.pile : undefined

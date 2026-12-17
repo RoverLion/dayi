@@ -1,3 +1,4 @@
+import { bobEnd, shapeHair, tiedHair, type HairStyle } from './hairStyle.ts'
 import type { Cloud } from './splats'
 type P = [number, number, number]
 
@@ -20,7 +21,7 @@ export function drapeHair(x: number, y: number, z: number) {
 
 // 在头部局部坐标中用发束引导线生成细毛。每个高斯的长轴是发丝切线，短轴随发尾收细。
 // 只生成一次，转动时只改变观察方向，避免随机亮点闪动。
-export function hairCloud(male: boolean): Cloud {
+export function hairCloud(male: boolean, style: HairStyle = '原发型'): Cloud {
   const values: number[] = []
   let seed = 7563
   const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296 - 0.5
@@ -35,6 +36,48 @@ export function hairCloud(male: boolean): Cloud {
         d = points[Math.min(i + 2, points.length - 1)][k]
       return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * b - 3 * c + d - a)))
     }) as P
+  }
+  function segment(
+    q: P,
+    prev: P,
+    width: number,
+    tone: number,
+    phase: number,
+    u: number,
+    opacity: number,
+    glint: number,
+  ) {
+    // 发束经过颈后急弯时缩短长轴，保持切线方向，避免高斯尾部穿过发网轮廓。
+    const z = (q[2] + prev[2]) * 0.5
+    const y = (q[1] + prev[1]) * 0.5
+    const excess =
+      !male && y > 796 && y < 875 && z < -32
+        ? Math.min(1, Math.max(0.55, (83 + z) / (1.4 * Math.max(1, Math.abs(q[2] - prev[2])))))
+        : 1
+    const extent = 0.000668 * excess
+    const a = (q[0] - prev[0]) * extent,
+      b = (q[1] - prev[1]) * extent,
+      c = (q[2] - prev[2]) * extent
+    const r = (width * 0.001) ** 2
+    // 由发丝方向和柔光箱方向计算亮带，贴近侧光的发丝更亮，尾端逐渐透出底层。
+    const polar = (0.25 * a - 0.41 * b - 0.84 * c) / Math.max(1e-8, Math.hypot(a, b, c))
+    const highlight = Math.exp(-24 * (polar - 0.16 + glint) ** 2)
+    const h = tone + 0.029 * Math.cos(u * 15 + phase * 0.54) + (0.046 + glint) * highlight
+    values.push(
+      0.0005 * (q[0] + prev[0]),
+      0.0005 * (q[1] + prev[1]) - 0.5,
+      0.0005 * (q[2] + prev[2]),
+      h,
+      h * 0.79 + highlight * 0.012,
+      h * 0.675 + highlight * 0.017,
+      opacity * (1 - 0.91 * Math.min(1, u) ** 4),
+      a * a + r,
+      a * b,
+      a * c,
+      b * b + r,
+      b * c,
+      c * c + r,
+    )
   }
   function lock(points: P[], count: number, spread: number, soft = false, density = 4) {
     const steps = (points.length - 1) * density
@@ -90,45 +133,94 @@ export function hairCloud(male: boolean): Cloud {
           const bend = drapeHair(q[0], q[1], q[2]) - q[2]
           q[2] += Math.min(bend, 8)
         }
+        if (style === '短寸' && q[1] < 935 && q[2] > 9) break
+        if (style === '齐肩短发' && q[1] < bobEnd(q[0], q[2]) - 4) break
+        if (style !== '原发型') {
+          const warped = shapeHair(style, ...q)
+          q[0] = warped[0]
+          q[1] = warped[1]
+          q[2] = warped[2]
+        }
         if (j) {
-          // 发束经过颈后急弯时缩短长轴，保持切线方向，避免高斯尾部穿过发网轮廓。
-          const z = (q[2] + prev[2]) * 0.5
-          const y = (q[1] + prev[1]) * 0.5
-          const excess =
-            !male && y > 796 && y < 875 && z < -32
-              ? Math.min(
-                  1,
-                  Math.max(0.55, (83 + z) / (1.4 * Math.max(1, Math.abs(q[2] - prev[2])))),
-                )
-              : 1
-          const extent = 0.000668 * excess
-          const a = (q[0] - prev[0]) * extent,
-            b = (q[1] - prev[1]) * extent,
-            c = (q[2] - prev[2]) * extent
-          const r = (width * 0.001 * (1 - 0.67 * u * u)) ** 2
-          // 由发丝方向和柔光箱方向计算亮带，贴近侧光的发丝更亮，尾端逐渐透出底层。
-          const polar = (0.25 * a - 0.41 * b - 0.84 * c) / Math.max(1e-8, Math.hypot(a, b, c))
-          const highlight = Math.exp(-24 * (polar - 0.16 + glint) ** 2)
-          const h = tone + 0.029 * Math.cos(u * 15 + phase * 0.54) + (0.046 + glint) * highlight
-          values.push(
-            0.0005 * (q[0] + prev[0]),
-            0.0005 * (q[1] + prev[1]) - 0.5,
-            0.0005 * (q[2] + prev[2]),
-            h,
-            h * 0.79 + highlight * 0.012,
-            h * 0.675 + highlight * 0.017,
-            (soft ? 0.39 : 0.785) * (1 - 0.91 * u ** 4),
-            a * a + r,
-            a * b,
-            a * c,
-            b * b + r,
-            b * c,
-            c * c + r,
-          )
+          segment(q, prev, width * (1 - 0.67 * u * u), tone, phase, u, soft ? 0.39 : 0.785, glint)
         }
         prev = q
       }
     }
+  }
+  // 束发沿同一张曲面抽样。改变发型时连同切线、柔光亮带和透明发梢一起重建。
+  const tied = tiedHair(style)
+  if (tied) {
+    for (const at of [tied.head, tied.knot]) {
+      const head = at === tied.head
+      const count = head ? 207 : 158
+      const steps = head ? 26 : 23
+      for (let i = 0; i < count; i++) {
+        const angle = Math.PI * ((2 * (i + 0.5 + next() * 0.82)) / count - 1)
+        const tone = 0.181 + next() * 0.147
+        const phase = next() * Math.PI * 2
+        const lift = (head ? 0.22 : 1.1) + next() * 0.74
+        const loose = !head && tied.pony && i % 5 === 0
+        const flyaway = i % 16 === 0
+        const end = head ? 1.004 + 0.02 * next() : tied.pony ? 1 + 0.08 * next() : 0.992
+        let prev = at(angle, 0.05)
+        for (let j = 1; j <= steps; j++) {
+          const t = 0.05 + ((end - 0.05) * j) / steps
+          const wave = Math.sin(11 * t + phase)
+          const q = at(
+            angle + (0.003 + (flyaway ? 0.013 : 0)) * wave,
+            t,
+            lift +
+              0.23 * wave +
+              (flyaway ? 1.4 * Math.sin(Math.PI * t) : 0) +
+              (loose ? 2.55 * Math.sin(Math.PI * t) : 0),
+          )
+          const width = (flyaway ? 0.21 : 0.36) * (1 - 0.58 * t * t)
+          segment(
+            q,
+            prev,
+            width,
+            tone,
+            phase,
+            t,
+            flyaway ? 0.22 : head ? 0.36 : 0.62,
+            0.02 * Math.cos(phase),
+          )
+          prev = q
+        }
+      }
+    }
+    // 两鬓的碎发向耳后收，保留额角和耳廓的轮廓。
+    for (const side of [-1, 1]) {
+      // 细碎胎发斜向分到两侧，打破整齐的额缘。
+      lock(
+        [
+          [-3, 970, 46],
+          [side * 12, 965, 46],
+          [side * 25, 960, 43],
+          [side * 36, 949, 31],
+          [side * 42, 936, 20],
+        ],
+        8,
+        5,
+        true,
+        3,
+      )
+      lock(
+        [
+          [side * 27, 966, 42],
+          [side * 39, 946, 29],
+          [side * 42, 931, 21],
+          [side * 43, 919, 17],
+          [side * 42, 905, 15],
+          [side * 41, 901, 16],
+        ],
+        12,
+        4,
+        true,
+      )
+    }
+    return { pts: Float32Array.from(values), count: values.length / 13 }
   }
   if (!male) {
     // 鬓角由较密的耳后发束支撑，几缕短发沿颌骨向后弯，避免悬在衣领前方。

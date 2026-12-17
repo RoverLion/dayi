@@ -45,10 +45,10 @@ function fixture(roll = 0, span = 123) {
       const rgb = background
         ? [0, 0, 255]
         : eye
-        ? [37, 28, 25]
-        : lips
-        ? [213, 31, 67]
-        : [202, 163, 134]
+          ? [37, 28, 25]
+          : lips
+            ? [213, 31, 67]
+            : [202, 163, 134]
       data.set([...rgb, 255], (y * width + x) * 4)
     }
   return { points, raw: { width, height, data } }
@@ -77,7 +77,11 @@ test('倾斜照片的两个嘴角独立控制三维唇线，中央和对侧保�
   const { points, raw } = fixture(0.16)
   const raised = points.map((p, i) =>
     i === 61
-      ? { ...p, x: p.x + (9 * Math.sin(0.16)) / raw.width, y: p.y - (9 * Math.cos(0.16)) / raw.height }
+      ? {
+          ...p,
+          x: p.x + (9 * Math.sin(0.16)) / raw.width,
+          y: p.y - (9 * Math.cos(0.16)) / raw.height,
+        }
       : p,
   )
   const neutral = fitPortrait(points, raw)
@@ -86,7 +90,8 @@ test('倾斜照片的两个嘴角独立控制三维唇线，中央和对侧保�
   assert.equal(lifted.shape.rightCorner, neutral.shape.rightCorner)
   const parts = JSON.parse(readFileSync('assets/figure/female.json', 'utf8'))
   const figure = proportions(figureProfile({}, '女模'), {})
-  const load = (fit) => applyPortrait(humanMesh(parts, [], figure, '女模'), fit, '女模').parts[0].vertices
+  const load = (fit) =>
+    applyPortrait(humanMesh(parts, [], figure, '女模'), fit, '女模').parts[0].vertices
   const a = load(neutral)
   const b = load(lifted)
   let moved = 0
@@ -188,7 +193,8 @@ function reliefFixture({ relief = 0, angle = 0, contour = 0, tilt = false } = {}
     if (points[i].x === 214 / raw.width && points[i].y === 240 / raw.height)
       points[i] = at(0, -0.7, -0.36)
   if (tilt) {
-    for (const p of new Set(points)) p.z += 0.11 + 0.08 * p.x + 0.06 * p.y * raw.height / raw.width
+    for (const p of new Set(points))
+      p.z += 0.11 + 0.08 * p.x + (0.06 * p.y * raw.height) / raw.width
   }
   return fitPortrait(points, raw)
 }
@@ -227,7 +233,10 @@ test('正面与纹理相同，局部深度仍会改变男女模型的侧脸和�
       if (Math.abs(x) < 0.01 && y < 0.879) patches[1]++
       if (Math.abs(x) > 0.018 && Math.abs(y - 0.909) < 0.01) patches[x < 0 ? 2 : 3]++
     }
-    assert.ok(patches.every((n) => n > 2), mode + ' 鼻梁、颏尖和双颊网格 ' + patches)
+    assert.ok(
+      patches.every((n) => n > 2),
+      mode + ' 鼻梁、颏尖和双颊网格 ' + patches,
+    )
   }
 })
 
@@ -262,3 +271,94 @@ test('下颌和眼尾单独拟合，眼球、睫毛和上下睑同步且无突�
     if (part === 0) assert.ok(widened > 4)
   }
 })
+
+// 在相同眼距和五官纹理下，仅改变下半脸不同高度的宽度。
+function denseFixture(fullness, open = 0.16, roll = 0) {
+  const { points, raw } = fixture(roll)
+  const at = (x, y) => ({
+    x: (214 + 123 * (x * Math.cos(roll) - y * Math.sin(roll))) / raw.width,
+    y: (240 + 123 * (x * Math.sin(roll) + y * Math.cos(roll))) / raw.height,
+    z: 0,
+  })
+  for (const [left, right, x, y] of [
+    [127, 356, 1.15, 0.01],
+    [93, 323, 1.12, 0.45],
+    [132, 361, 1.06, 0.74],
+    [58, 288, 0.94, 0.97],
+    [172, 397, 0.81, 1.21],
+    [136, 365, 0.68, 1.35],
+    [150, 379, 0.54, 1.51],
+    [149, 378, 0.41, 1.63],
+    [176, 400, 0.29, 1.71],
+    [148, 377, 0.16, 1.78],
+  ]) {
+    const half = x + (y > 0.8 ? fullness : 0)
+    points[left] = at(-half, y)
+    points[right] = at(half, y)
+  }
+  for (const [index, y] of [
+    [159, -open / 2],
+    [145, open / 2],
+    [105, -0.4],
+    [66, -0.4],
+  ])
+    points[index] = at(-0.5, y)
+  for (const [index, y] of [
+    [386, -open / 2],
+    [374, open / 2],
+    [334, -0.4],
+    [296, -0.4],
+  ])
+    points[index] = at(0.5, y)
+  return fitPortrait(points, raw)
+}
+test('密集轮廓消除倾斜，保留六个横截面与颏高，眼睑开合独立于脸宽', () => {
+  const a = denseFixture(0),
+    b = denseFixture(0, 0.16, 0.18)
+  assert.equal(a.contour.length, 7)
+  for (const [k, x] of a.contour.entries()) assert.ok(Math.abs(x - b.contour[k]) < 1e-5)
+  const narrow = denseFixture(0, 0.11)
+  assert.deepEqual(a.contour, narrow.contour)
+  assert.ok(a.shape.aperture > narrow.shape.aperture)
+  assert.equal(fitPortrait(fixture().points, fixture().raw).contour, undefined)
+})
+
+for (const [mode, asset] of [
+  ['白模', 'female'],
+  ['男性白模', 'male'],
+]) {
+  test(mode + '照片轮廓和手选预设改变下颌侧缘，保持后颈和身体不动', () => {
+    const data = JSON.parse(readFileSync('assets/figure/' + asset + '.json', 'utf8')).slice(0, 2)
+    const fig = proportions(figureProfile({}, mode), {})
+    const skin = (fit, shape) =>
+      applyPortrait(humanMesh(data, [], fig, mode), fit, mode, shape).parts[0].vertices
+    const base = skin(undefined),
+      narrow = skin(denseFixture(-0.055)),
+      wide = skin(denseFixture(0.085))
+    const oval = skin(undefined, '鹅蛋脸'),
+      round = skin(undefined, '圆脸'),
+      square = skin(undefined, '方脸'),
+      long = skin(undefined, '长脸'),
+      heart = skin(undefined, '心形脸')
+    const variants = [narrow, wide, oval, round, square, long, heart]
+    const widths = variants.map(() => 0)
+    let lateral = 0
+    for (let i = 0; i < base.length; i += stride) {
+      const side = Math.abs(base[i]),
+        y = base[i + 1] + 0.5,
+        z = base[i + 2]
+      if (y < 0.85 || z < -0.02)
+        for (const v of variants) for (let d = 0; d < 3; d++) assert.equal(v[i + d], base[i + d])
+      if (Math.abs(y - 0.89) > 0.005 || side < 0.02 || z < 0.006) continue
+      if (z < 0.025 && Math.abs(wide[i]) - Math.abs(narrow[i]) > 0.001) lateral++
+      variants.forEach((mesh, j) => {
+        widths[j] = Math.max(widths[j], Math.abs(mesh[i]))
+      })
+    }
+    for (const v of variants) assert.ok(v.every(Number.isFinite))
+    assert.ok(lateral > 2, '侧面未跟随照片变化')
+    assert.ok(widths[1] - widths[0] > 0.002)
+    assert.equal(new Set(widths.slice(2)).size, 5)
+    assert.ok(widths[4] > widths[3] && widths[3] > widths[2])
+  })
+}
