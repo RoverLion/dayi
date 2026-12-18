@@ -19,8 +19,8 @@ class Identity:
 
 # 仅支持随应用发布的模型。人物版本独立于身材、服装和机位。
 PRESETS = {
-    "女模": Identity("dayi-woman-v5", 37, "woman, long dark hair"),
-    "男模": Identity("dayi-man-v5", 37, "man, short dark hair, clean shaven"),
+    "女模": Identity("dayi-woman-v6", 37, "woman, long dark hair"),
+    "男模": Identity("dayi-man-v6", 37, "man, short dark hair, clean shaven"),
 }
 SIZE = 448
 SPAN = .226
@@ -110,13 +110,16 @@ def portrait_prompt(data):
     side = "right" if yaw < 180 else "left"
     view = ("looking at camera" if angle < 18 else
             ("three quarter view" if angle < 68 else "side profile") + " facing " + side)
-    eyes = "brown eyes" if angle < 68 else "one visible eye"
+    eyes = "clear dark brown eyes reflecting a window" if angle < 68 else "one visible eye"
     person = PRESETS[data['model']].description
     if data.get("styled"):
         person = person.replace("short dark hair", "dark hair").replace("long dark hair", "dark hair")
-    return (f"Unretouched portrait photo of a 28 year old East Asian {person}, "
-            f"a warm sincere closed mouth smile, {view}, natural bare face, {eyes}, "
-            "detailed skin texture with pores, soft window light, 85mm f2, neutral backdrop")
+    elif data["model"] == "女模":
+        person += " parted near center"
+    return (f"Close-up editorial photograph of a 28 year old East Asian {person}, "
+            f"small relaxed closed mouth smile, {view}, {eyes}, "
+            "subtle under-eye creases, natural skin, soft directional daylight from the left, "
+            "realistic color, 85mm lens")
 
 
 def skin_patches(dx, dy, pixels):
@@ -126,6 +129,16 @@ def skin_patches(dx, dy, pixels):
     r, g, b = pixels.astype(np.float32, copy=False).transpose(2, 0, 1)
     skin = fade(80, 127, g) * fade(6, 26, r - b) * fade(253, 229, r)
     return fade(1., .22, np.minimum(brow, cheeks)) * skin
+
+
+def skin_detail(fine, fine_luma, high_resolution):
+    """低分辨率保留原有细节。高分辨率压低叠加锐化造成的孤立亮点和暗点。"""
+    if not high_resolution:
+        return .30 * np.clip(fine_luma, -3, 3)[..., None]
+    # 撤回五官通用锐化，保留连续的明暗和肤色变化。只抑制明显偏离邻域的强颗粒。
+    residual = np.clip(fine_luma, -12, 12)
+    speckle = fade(2., 8., np.abs(fine_luma))
+    return -.11 * fine + ((.06 - .46 * speckle) * residual)[..., None]
 
 
 class FaceRestorer:
@@ -223,8 +236,9 @@ def recover_detail(frame, ref, data):
         crown = crown * fade(.062, .041, abs((x + .5 - cx) / scale))
         dark = fade(96, 63, np.maximum(base, high).max(axis=2))
         hair = crown * dark * (1 - .75 * weight)
-        texture = .30 * skin * np.clip(strands, -3, 3) + .88 * hair * np.clip(strands, -9, 9)
-        result += (front * texture)[..., None]
+        natural_closeup = not full and data.get("strength") == "natural" and ref.width > SIZE
+        result += (front * skin)[..., None] * skin_detail(fine, strands, natural_closeup)
+        result += (front * .88 * hair * np.clip(strands, -9, 9))[..., None]
     frame.paste(Image.fromarray(np.clip(np.rint(result), 0, 255).astype(np.uint8)), (left, top))
     return frame
 
@@ -273,7 +287,7 @@ class PortraitGuide:
             out = pipe.generate(
                 prompt, ov.Tensor(pixels[None].copy()), width=self.size, height=self.size,
                 strength=.38 if angle < 68 else .21, num_inference_steps=4,
-                guidance_scale=8., rng_seed=identity.seed, callback=lambda *_: cancelled())
+                guidance_scale=7., rng_seed=identity.seed, callback=lambda *_: cancelled())
             if out is None or cancelled():
                 return None
             pixels = match_head_light(pixels, self.restorer(out.data[0], data))

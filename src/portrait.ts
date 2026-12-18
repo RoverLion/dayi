@@ -33,7 +33,8 @@ if(kind==1){
   float lidFade=1.-smoothstep(.65,1.16,abs(lidUV.x));
   float lidWater=lidFade*exp(-28.*lowerRim*lowerRim);
   float socket=lidFade*exp(-2.1*(lowerRim-.56)*(lowerRim-.56));
-  skin*=1.+.006*pores+.006*variation-.033*stubble;
+  // 面部图集已有毛孔，避免与下方三平面细纹叠成规则的斑点。
+  skin*=1.+.003*pores+.004*variation-.024*stubble;
   skin*=1.-vec3(.012,.025,.024)*socket;
   skin+=vec3(.042,.036,.035)*lidWater;
   skin*=vec3(1.005,1.014,1.013)-vec3(.028,.016,.008)*beard;
@@ -177,11 +178,13 @@ if(kind==1){
   float lid=.676+.223*lower+.088*fill-.125*corner-.157*upperShade;
   eyeColor*=1.-vec3(.036,.107,.115)*corner;
   vec2 reflected=cornea+sin(camera.xy)*vec2(.52,.58);
-  vec2 mainLamp=(reflected-vec2(-.26,-.365))*vec2(5.24,7.2);
-  vec2 card=(reflected-vec2(.231,-.196))*vec2(10.,8.9);
-  float highlight=.70*exp(-dot(mainLamp,mainLamp))+.124*exp(-dot(card,card));
+  // 扩大柔光箱的角膜倒影，压低峰值。斜视时反射随可见角膜收窄。
+  vec2 mainLamp=(reflected-vec2(-.26,-.365))*vec2(4.4,5.7);
+  vec2 card=(reflected-vec2(.231,-.196))*vec2(9.1,8.2);
+  float facing=smoothstep(.08,.66,N.z);
+  float highlight=facing*(.50*exp(-dot(mainLamp,mainLamp))+.082*exp(-dot(card,card)));
   float tear=eye.y-.627+.113*eye.x*eye.x;
-  float wet=.086*exp(-55.*tear*tear)*(1.-corner);
+  float wet=.061*exp(-55.*tear*tear)*(1.-corner)*facing;
   lit=eyeColor*lid+vec3(.889,.949,1.)*(highlight+wet+.061*exp(-7.8*(reflected.y+.44)*(reflected.y+.44)));
 }else if(kind==4){
   img.a*=uv.z;

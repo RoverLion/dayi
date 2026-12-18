@@ -27,6 +27,23 @@ test('只有女模原发型添加肩前发束，重复组装、换发型或切�
   for (const parts of [male, clay, []]) assert.equal(shoulderHair(parts), parts)
 })
 
+test('肩前碎发与主束共用原顶点预算，贴图接缝藏在发束背面', () => {
+  const { vertices, backSeams } = shoulderHair(model.parts).at(-1)
+  const count = vertices.length / stride
+  assert.ok(count <= 8085)
+  const rings = new Set()
+  for (let i = 0; i < backSeams.length; i++) {
+    // 每个截面从重复的缝点开始。跳过第一点以免求平均时重复计权。
+    const seam = backSeams[i]
+    const end = i + 1 < backSeams.length ? backSeams[i + 1] - 1 : count
+    rings.add(end - seam)
+    let z = 0
+    for (let j = seam; j < end; j++) z += vertices[j * stride + 2]
+    assert.ok(vertices[seam * stride + 2] < z / (end - seam))
+  }
+  assert.ok(rings.size > 1)
+})
+
 test('发根藏在耳后，长发自然落到画面左侧，厚外套将肩前发束托起', () => {
   function drape(asset) {
     const top = tailor(figure, goods.find((g) => g.asset === asset))

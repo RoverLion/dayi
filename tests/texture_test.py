@@ -10,6 +10,32 @@ from service.identity import FaceRestorer, SIZE, SPAN, projection, recover_detai
 
 
 class PortraitTextureTest(unittest.TestCase):
+    def test_large_natural_portrait_limits_harsh_cheek_grain_without_softening_eyes(self):
+        data = dict(model="女模", yaw=0, framing="upper", strength="natural")
+        size = (768, 1152)
+        cx, cy, scale = projection(data, *size)
+        ref = np.full((576, 576, 3), [207, 174, 151], np.uint8)
+        # 同样的局部亮度起伏置于眼部和双颊。细节对比度不应随皮肤处理扩散到眼睑。
+        for row in [.012, .029]:
+            for side in [-1, 1]:
+                x = round((.5 + (side * .022 - .003) / SPAN) * 576)
+                y = round((.5 + row / SPAN) * 576)
+                ref[y-9:y+10, x-10:x+10:4] -= 20
+        frame = Image.new("RGB", size, (207, 174, 151))
+        output = np.asarray(recover_detail(frame, Image.fromarray(ref), data))
+
+        def contrast(side, row):
+            x = round(cx + (side * .022 - .003) * scale)
+            y = round(cy + row * scale)
+            return np.ptp(output[y-4:y+5, x-6:x+7, 1])
+
+        for side in [-1, 1]:
+            cheek = contrast(side, .029)
+            eye = contrast(side, .012)
+            self.assertGreater(cheek, 6)
+            self.assertLess(cheek, eye)
+            self.assertGreater(eye, 16)
+
     def test_restorer_retains_skin_texture_but_not_at_eye_or_lip(self):
         # 让模拟模型抹平所有细纹，比较实际保留的明暗差。眼唇区域仍使用原修复比例。
         restorer = FaceRestorer.__new__(FaceRestorer)

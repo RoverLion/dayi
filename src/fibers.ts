@@ -79,7 +79,7 @@ export function hairCloud(male: boolean, style: HairStyle = '原发型'): Cloud 
       c * c + r,
     )
   }
-  function lock(points: P[], count: number, spread: number, soft = false, density = 4) {
+  function lock(points: P[], count: number, spread: number, soft = false, density = 4, crown = false) {
     const steps = (points.length - 1) * density
     for (let i = 0; i < count; i++) {
       const delta = next() * spread,
@@ -94,7 +94,7 @@ export function hairCloud(male: boolean, style: HairStyle = '原发型'): Cloud 
       const slip = next() * 0.15
       const turn = next() * 0.24
       // 将密发束中重叠的细丝预算留给额发，保留随机序列以免改变其余发束。
-      if (count >= 8 && (male || !soft) && i % 5 === 3) continue
+      if (count >= 8 && (soft ? male && i % 5 === 3 : i % 4 === 2)) continue
       let prev: P = points[0]
       for (let j = 0; j <= steps; j++) {
         const u = (j / steps) * (1 - Math.max(0, slip))
@@ -108,7 +108,7 @@ export function hairCloud(male: boolean, style: HairStyle = '原发型'): Cloud 
           const depth = Math.min(1, Math.max(0, (q[1] - 941) / 32))
           q[2] += depth * (2.2 * Math.cos(phase) + 1.5 * Math.sin(5 * u + phase))
           const arc =
-            (male ? 1001.6 : 997.1) -
+            (male ? 1001.6 : 997.1) + (crown ? 1.2 : 0) -
             0.0102 * q[0] ** 2 -
             0.0072 * q[2] ** 2 +
             0.67 * Math.sin(phase + 5 * u)
@@ -1011,6 +1011,32 @@ export function hairCloud(male: boolean, style: HairStyle = '原发型'): Cloud 
       6,
       true,
       3,
+    )
+  }
+  // 贴近头顶轮廓补一层半透明细发。发根藏在偏分内，越过颅顶后弯回主发网。
+  for (const k of [-1, 1]) {
+    const top = male ? 1003 : 998
+    lock(
+      [
+        [-4, top - 1, 3],
+        [7 * k - 2, top + 2, 2],
+        [19 * k - 1, top - 2, 1],
+        [33 * k, top - 11, 5],
+        [43 * k, top - 23, 7],
+        [48 * k, 957, 10],
+      ],
+      5, 6, true, 3, true,
+    )
+    // 碎发顺额角落向耳前，打散发片在面颊一侧留下的直边。
+    lock(
+      [
+        [k * 24, 960, 49],
+        [k * 30, 949, 46],
+        [k * 35, 934, 41],
+        [k * 37, 922, 34],
+        [k * 40, male ? 914 : 895, male ? 17 : 30],
+      ],
+      5, 4.5, true, 3,
     )
   }
   return { pts: Float32Array.from(values), count: values.length / 13 }

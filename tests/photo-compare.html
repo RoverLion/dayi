@@ -68,7 +68,7 @@
       left: -67.8%;
       top: -7.78%;
     }
-    section[data-view="model"] .photo { aspect-ratio: 432 / 496 }
+    section[data-view="model"][data-head="true"] .photo { aspect-ratio: 1 }
     @media (max-width: 740px) {
       nav { width: 100%; gap: 6px }
       button { font-size: 13px; padding: 0 9px; flex: 1; white-space: nowrap }
@@ -83,8 +83,9 @@
       <h1>搭衣 · 模特效果对照</h1>
       <nav aria-label="对照设置">
         <div role="group" aria-label="选择对照版本" hidden id="revisions">
-          <button data-base="cpu" aria-pressed="true">上轮</button>
-          <button data-base="before" aria-pressed="false">初版</button>
+          <button data-base="previous" aria-pressed="false" hidden>上轮</button>
+          <button data-base="cpu" aria-pressed="false" hidden>CPU</button>
+          <button data-base="before" aria-pressed="true">初版</button>
         </div>
         <div role="group" aria-label="模特">
           <button data-person="female" aria-pressed="true">女模</button>
@@ -113,13 +114,15 @@
     const stage = document.querySelector('section')
     const error = document.querySelector('[role="alert"]')
     const revisions = document.querySelector('#revisions')
-    const cpuBase = new Image()
-    cpuBase.src = '../screenshots/photo-cpu-female-render.png'
-    let hasCpu = false
-    cpuBase.decode().then(() => {
-      hasCpu = true
-      display()
-    }).catch(() => {})
+    // 仅列出本机存有男女两套样图的版本。新版与上轮可直接比较送进 AI 的三维头部。
+    const available = async (base, kind) => {
+      const imgs = ['female', 'male'].map(name => {
+        const img = new Image()
+        img.src = '../screenshots/photo-' + base + '-' + name + '-' + kind + '.png'
+        return img.decode()
+      })
+      return Promise.all(imgs).then(() => true, () => false)
+    }
     let revision = 0
     async function display() {
       const current = ++revision
@@ -127,18 +130,19 @@
       const view = document.querySelector('button[data-view][aria-pressed="true"]')
       const name = person.dataset.person
       stage.dataset.view = view.dataset.view
-      revisions.hidden = !hasCpu || stage.dataset.view === 'model'
-      const last = !revisions.hidden && document.querySelector('[data-base="cpu"]').getAttribute('aria-pressed') === 'true'
-      document.querySelector('#base-name').textContent = last ? '上轮 · CPU' : '初版'
+      const base = revisions.querySelector('[aria-pressed="true"]')
+      const model = stage.dataset.view === 'model'
+      const head = model && base.dataset.head === 'true'
+      stage.dataset.head = String(head)
+      document.querySelector('#base-name').textContent = base.textContent
       stage.hidden = false
       stage.style.visibility = 'hidden'
       error.hidden = true
       try {
         await Promise.all(Array.from(stage.querySelectorAll('img'), async (img) => {
-          const version = last && img.dataset.version === 'before' ? 'cpu' : img.dataset.version
-          const file = stage.dataset.view === 'model'
-            ? 'people-' + version + '-' + name[0] + '-front.png'
-            : 'photo-' + version + '-' + name + '-render.png'
+          const version = img.dataset.version === 'before' ? base.dataset.base : 'after'
+          const kind = model ? (head ? 'head' : 'guide') : 'render'
+          const file = 'photo-' + version + '-' + name + '-' + kind + '.png'
           img.alt = person.textContent + ' · ' + view.textContent + (version === 'after' ? '更新后' : '更新前')
           const src = '../screenshots/' + file
           if (img.getAttribute('src') !== src) img.src = src
@@ -159,6 +163,19 @@
         display()
       }
     }
-    display()
+    async function start() {
+      const bases = [...revisions.children]
+      const newHead = await available('after', 'head')
+      await Promise.all(bases.map(async button => {
+        const base = button.dataset.base
+        button.hidden = !await available(base, 'render')
+        button.dataset.head = String(!button.hidden && newHead && await available(base, 'head'))
+      }))
+      const options = bases.filter(button => !button.hidden)
+      revisions.hidden = options.length < 2
+      if (options.length) options[0].click()
+      else display()
+    }
+    start()
   </script>
 </html>

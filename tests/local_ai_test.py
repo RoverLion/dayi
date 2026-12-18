@@ -132,6 +132,9 @@ class LocalInputTest(unittest.TestCase):
 
     def test_portrait_prompt(self):
         self.assertIn("looking at camera", portrait_prompt(body()))
+        self.assertIn("parted near center", portrait_prompt(dict(body(), model="女模")))
+        self.assertNotIn("parted near center", portrait_prompt(dict(body(), model="女模", styled=True)))
+        self.assertNotIn("reflecting a window", portrait_prompt(dict(body(), yaw=90)))
         self.assertIn("side profile facing left", portrait_prompt(dict(body(), yaw=270)))
         side = portrait_prompt(dict(body(), yaw=55, model="男模"))
         self.assertIn("short dark hair", side)

@@ -28,6 +28,19 @@ for (const mode of ['女模', '男模']) {
   const base = humanMesh(raw, [], figure, mode)
   const original = base.parts[4]
 
+  test(mode + '原发型偏分两侧都有贴近颅顶的半透明碎发', () => {
+    const { pts } = hairCloud(male)
+    const apex = support(original, Math.PI / 2) + 0.44
+    for (const side of [-1, 1]) {
+      let count = 0
+      for (let j = 0; j < pts.length; j += 13) {
+        if (pts[j] * side <= 0 || Math.abs(pts[j + 2]) >= 0.012) continue
+        if (pts[j + 1] > apex - 0.004 && pts[j + 6] < 0.4) count++
+      }
+      assert.ok(count >= 12)
+    }
+  })
+
   test(mode + '发型切换从原始发网开始，白模、跨模特预设与其余网格保持不动', () => {
     const clay = humanMesh(raw, [], figure, clayModel(mode))
     assert.equal(applyHairStyle(clay, styles[0], clayModel(mode)), clay)

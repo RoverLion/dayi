@@ -1,4 +1,4 @@
-// npm run build:web 和 npm run local:ai 后执行。首次加 --baseline 留存原版，后续默认只更新新版。
+// 首次加 --baseline 留存原版。改动前加 --previous 留存上一轮，改动后不带参数更新新版。
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -7,6 +7,8 @@ import { decode } from 'fast-png'
 import { chromium } from 'playwright-core'
 
 const baseline = process.argv.includes('--baseline')
+const previous = process.argv.includes('--previous')
+assert.ok(!(baseline && previous), '请选择一种对照版本')
 const port = 4386
 const origin = 'http://127.0.0.1:' + port
 const cases = [
@@ -14,7 +16,7 @@ const cases = [
   ['male', '男模', 1, ['穿上牛津纺衬衫', '男模']],
 ]
 const path = (name, type) =>
-  'screenshots/photo-' + (baseline ? 'before' : 'after') + '-' + name + '-' + type + '.png'
+  'screenshots/photo-' + (baseline ? 'before' : previous ? 'previous' : 'after') + '-' + name + '-' + type + '.png'
 const photos = new Map()
 mkdirSync('screenshots', { recursive: true })
 if (baseline)

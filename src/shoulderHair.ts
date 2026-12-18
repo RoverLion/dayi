@@ -34,11 +34,17 @@ function shoulderDepth(meshes: Mesh[]) {
 function frontLocks(meshes: Mesh[]): Mesh {
   const surface = shoulderDepth(meshes)
   const vertices: number[] = [], indices: number[] = [], seams: number[] = []
-  const rows = 48, cols = 10
-  for (let lock = 0; lock < 15; lock++) {
+  const rows = 48
+  for (let lock = 0; lock < 19; lock++) {
     const wisp = lock >= 11
-    const side = wisp ? (lock % 2 ? -1 : 1) * (1.06 + 0.07 * (lock - 11)) : (lock - 5) / 5
+    // 把厚发束背面的细分留给外层碎发。四缕沿轮廓散开，四缕交错掠过主发束。
+    const loose = lock >= 15
+    const cols = wisp ? 5 : 9
+    const side = loose ? (lock - 16.5) * 0.47
+      : wisp ? (lock % 2 ? -1 : 1) * (1.06 + 0.07 * (lock - 11)) : (lock - 5) / 5
     const phase = lock * 2.4
+    const bend = 1.6 + 1.35 * sin(phase)
+    const taper = 0.59 + 0.085 * cos(phase * 1.3)
     const length = 217 - 18 * side ** 2 + 12 * sin(phase) + 8 * cos(lock * 3.7)
     const line = Array.from({ length: rows + 1 }, (_, j) => {
       const u = j / rows
@@ -47,7 +53,8 @@ function frontLocks(meshes: Mesh[]): Mesh {
       const fan = ramp((918 - h) / 94)
       const sweep = (15 + 6 * sin(phase)) * ramp((767 - h) / 76)
       const tip = (8 * cos(phase) - 4) * ramp((u - 0.86) / 0.14)
-      const x = -35 - 10 * ramp((921 - h) / 44) - 14 * fall - sweep + tip
+      const wave = fan * sin(13 * u + phase) * (loose ? 5.2 : bend)
+      const x = -35 - 10 * ramp((921 - h) / 44) - 14 * fall - sweep + tip + wave
         + side * (4 + 11 * fan) + 2.1 * sin(7 * u + phase) + 2.6 * sin(10 * u)
       const root = -34 + 44 * ramp((925 - h) / 79)
         + 13 * ramp((side + 0.6) / 1.6) * ramp((h - 810) / 67)
@@ -70,19 +77,22 @@ function frontLocks(meshes: Mesh[]): Mesh {
       const a = line[Math.max(0, j - 1)], b = line[Math.min(rows, j + 1)]
       const dx = b.x - a.x, dy = b.h - a.h, dz = b.z - a.z
       const norm = Math.hypot(dx, dy, dz)
-      const radius = (wisp ? 0.94 : 4.6 + 0.85 * cos(phase))
-        * (0.5 + 0.5 * ramp(u / 0.24)) * (1 - 0.95 * ramp((u - 0.62) / 0.38))
+      const radius = (wisp ? 0.73 + 0.23 * cos(phase) : 4.4 + 1.2 * cos(phase))
+        * (0.5 + 0.5 * ramp(u / 0.24)) * (1 - 0.96 * ramp((u - taper) / (1 - taper)))
+      const lift = 2.9 + 2.3 * sin(phase + 6 * u) + 3 * cos(phase) * ramp((h - 800) / 68)
+        + (loose ? 4.3 * ramp((u - 0.24) / 0.3) : 0)
+      // 把贴图接缝转到背面，随肩头弯曲扭转截面，避免正面出现平行的直线高光。
+      const twist = -PI / 2 + 0.55 * sin(7 * u + phase)
       const start = vertices.length / vertexFloats
       for (let k = 0; k <= cols; k++) {
         const t = (k === 0 ? 0 : k === 1 ? cols : k - 1) / cols
-        const theta = 2 * PI * t + 0.35 * sin(4 * u + phase)
+        const theta = 2 * PI * t + twist
         const across = radius * cos(theta)
         const depth = radius * 0.64 * sin(theta) + 0.32 * across
-        const lift = 2.9 + 2.3 * sin(phase + 6 * u) + 3 * cos(phase) * ramp((h - 800) / 68)
         vertices.push(
           (x + across) / 1000, h / 1000 - 0.5, (z + lift + depth) / 1000,
           0, 0, 0, dx / norm, dy / norm, dz / norm,
-          0.05 * lock + 0.035 * t, u * 0.81, 1, 0.63 * ramp((u - 0.7) / 0.3),
+          0.05 * lock + (wisp ? 0.009 : 0.035) * t, u * 0.81, 1, 0.78 * ramp((u - taper) / (1 - taper)),
         )
       }
       seams.push(start + 1)
