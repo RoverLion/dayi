@@ -8,6 +8,7 @@ import {
   leaveStudio,
   resetStudio,
   startStudio,
+  stopStudio,
   studioTask,
 } from '../src/studioJobs.ts'
 
@@ -99,4 +100,65 @@ test('兼容旧服务的退避期间离开仍能继续，同一编号只取图�
   const [first, second] = send.mock.calls.map((call) => call.arguments[1])
   assert.equal(second.headers['X-Dayi-Job'], first.headers['X-Dayi-Job'])
   assert.equal(second.body, first.body)
+})
+
+test('取消当前生成后不再接收回包，旧按钮和旧计时器不会影响重试', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const a = Promise.withResolvers()
+  const b = Promise.withResolvers()
+  const send = t.mock.method(globalThis, 'fetch', () => a.promise)
+  start()
+  const old = studioTask().job.id
+  t.mock.timers.tick(1000)
+  stopStudio(old)
+  assert.equal(studioTask().phase, 'cancelled')
+  assert.equal(send.mock.calls[0].arguments[1].signal.aborted, true)
+  send.mock.mockImplementation(() => b.promise)
+  start(true)
+  stopStudio(old)
+  a.resolve(success())
+  t.mock.timers.tick(299000)
+  await flush()
+  assert.equal(studioTask().phase, 'running')
+  assert.equal(cachedPhoto('view'), undefined)
+  b.resolve(success())
+  await flush()
+  assert.equal(studioTask().phase, 'done')
+})
+
+test('卡住的请求或回包读取受同一总时限约束，超时后可手动重试', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const hang of ['fetch', 'json']) {
+    const pending = Promise.withResolvers()
+    const send = t.mock.method(globalThis, 'fetch', async () =>
+      hang === 'fetch' ? pending.promise : { ok: true, status: 200, json: () => pending.promise },
+    )
+    start()
+    await flush()
+    t.mock.timers.tick(300000)
+    assert.equal(studioTask().phase, 'timeout')
+    assert.equal(send.mock.calls[0].arguments[1].signal.aborted, true)
+    pending.resolve(hang === 'fetch' ? success() : await success().json())
+    await flush()
+    assert.equal(cachedPhoto('view'), undefined)
+    send.mock.mockImplementation(async () => success())
+    start(true)
+    await flush()
+    assert.equal(studioTask().phase, 'done')
+    send.mock.restore()
+    resetStudio()
+  }
+})
+
+test('只对本机繁忙与队列已满进行退避，明确超时不循环重投', async (t) => {
+  for (const [status, phase] of [[429, 'failed'], [504, 'timeout']]) {
+    const send = t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({ error: 'other' }, { status }),
+    )
+    start(true)
+    await flush()
+    assert.equal(studioTask().phase, phase)
+    assert.equal(send.mock.callCount(), 1)
+    send.mock.restore()
+  }
 })

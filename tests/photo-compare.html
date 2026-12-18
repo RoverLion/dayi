@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>搭衣 · 模特效果对照</title>
+  <style>
+    * { box-sizing: border-box }
+    body {
+      margin: 0;
+      background: #faf9f4;
+      color: #273d32;
+      font: 15px/1.5 system-ui, 'Microsoft YaHei', sans-serif;
+    }
+    main {
+      width: min(94%, 940px, max(620px, 133vh - 204px));
+      margin: auto;
+      padding: clamp(18px, 4vh, 36px) 0;
+    }
+    header, nav, figcaption, [role="group"] {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    header, nav { flex-wrap: wrap }
+    h1 { margin: 0; font-size: clamp(21px, 4vw, 26px); font-weight: 600 }
+    nav { gap: 12px }
+    [role="group"] {
+      background: #edece5;
+      border-radius: 14px;
+      padding: 3px;
+      gap: 2px;
+    }
+    button {
+      font: inherit;
+      font-size: 14px;
+      padding: 0 13px;
+      min-height: 40px;
+      border: none;
+      border-radius: 11px;
+      cursor: pointer;
+      color: #486151;
+      background: transparent;
+    }
+    button[aria-pressed="true"] { background: #426b51; color: white }
+    button:focus-visible { outline: 2px solid #273d32; outline-offset: 3px }
+    section {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: clamp(8px, 2vw, 18px);
+      margin-top: 22px;
+    }
+    section[hidden], [role="group"][hidden] { display: none }
+    figure { margin: 0 }
+    figcaption { margin: 0 3px 8px; font-weight: 600 }
+    small { font-size: 12px; font-weight: 400; color: #576c5f; font-variant-numeric: tabular-nums }
+    .photo {
+      overflow: hidden;
+      border-radius: clamp(12px, 2vw, 20px);
+      aspect-ratio: 2 / 3;
+      background: #ebe9e4;
+    }
+    img { display: block; width: 100%; height: 100%; object-fit: contain }
+    section[data-view="detail"] img {
+      position: relative;
+      width: 235.6%;
+      height: 235.6%;
+      left: -67.8%;
+      top: -7.78%;
+    }
+    section[data-view="model"] .photo { aspect-ratio: 432 / 496 }
+    @media (max-width: 740px) {
+      nav { width: 100%; gap: 6px }
+      button { font-size: 13px; padding: 0 9px; flex: 1; white-space: nowrap }
+      [role="group"] { flex-grow: 1 }
+      section { margin-top: 15px }
+      figcaption { font-size: 14px; gap: 3px }
+      small { font-size: 11px }
+    }
+  </style>
+  <main>
+    <header>
+      <h1>搭衣 · 模特效果对照</h1>
+      <nav aria-label="对照设置">
+        <div role="group" aria-label="选择对照版本" hidden id="revisions">
+          <button data-base="cpu" aria-pressed="true">上轮</button>
+          <button data-base="before" aria-pressed="false">初版</button>
+        </div>
+        <div role="group" aria-label="模特">
+          <button data-person="female" aria-pressed="true">女模</button>
+          <button data-person="male" aria-pressed="false">男模</button>
+        </div>
+        <div role="group" aria-label="画面">
+          <button data-view="detail" aria-pressed="true">AI 脸肩</button>
+          <button data-view="upper" aria-pressed="false">AI 上身</button>
+          <button data-view="model" aria-pressed="false">3D 预览</button>
+        </div>
+      </nav>
+    </header>
+    <section data-view="detail" aria-label="同机位对照">
+      <figure>
+        <figcaption><span id="base-name">更新前</span><small></small></figcaption>
+        <div class="photo"><img data-version="before" alt="更新前" /></div>
+      </figure>
+      <figure>
+        <figcaption>更新后<small></small></figcaption>
+        <div class="photo"><img data-version="after" alt="更新后" /></div>
+      </figure>
+    </section>
+    <p role="alert" hidden>对照图未找到，请检查项目 screenshots 目录中的图片。</p>
+  </main>
+  <script>
+    const stage = document.querySelector('section')
+    const error = document.querySelector('[role="alert"]')
+    const revisions = document.querySelector('#revisions')
+    const cpuBase = new Image()
+    cpuBase.src = '../screenshots/photo-cpu-female-render.png'
+    let hasCpu = false
+    cpuBase.decode().then(() => {
+      hasCpu = true
+      display()
+    }).catch(() => {})
+    let revision = 0
+    async function display() {
+      const current = ++revision
+      const person = document.querySelector('[data-person][aria-pressed="true"]')
+      const view = document.querySelector('button[data-view][aria-pressed="true"]')
+      const name = person.dataset.person
+      stage.dataset.view = view.dataset.view
+      revisions.hidden = !hasCpu || stage.dataset.view === 'model'
+      const last = !revisions.hidden && document.querySelector('[data-base="cpu"]').getAttribute('aria-pressed') === 'true'
+      document.querySelector('#base-name').textContent = last ? '上轮 · CPU' : '初版'
+      stage.hidden = false
+      stage.style.visibility = 'hidden'
+      error.hidden = true
+      try {
+        await Promise.all(Array.from(stage.querySelectorAll('img'), async (img) => {
+          const version = last && img.dataset.version === 'before' ? 'cpu' : img.dataset.version
+          const file = stage.dataset.view === 'model'
+            ? 'people-' + version + '-' + name[0] + '-front.png'
+            : 'photo-' + version + '-' + name + '-render.png'
+          img.alt = person.textContent + ' · ' + view.textContent + (version === 'after' ? '更新后' : '更新前')
+          const src = '../screenshots/' + file
+          if (img.getAttribute('src') !== src) img.src = src
+          await img.decode()
+          img.closest('figure').querySelector('small').textContent = img.naturalWidth + ' × ' + img.naturalHeight
+        }))
+        if (current === revision) stage.style.visibility = 'visible'
+      } catch {
+        if (current !== revision) return
+        stage.hidden = true
+        error.hidden = false
+      }
+    }
+    for (const button of document.querySelectorAll('button')) {
+      button.onclick = () => {
+        for (const option of button.parentElement.children)
+          option.setAttribute('aria-pressed', String(option === button))
+        display()
+      }
+    }
+    display()
+  </script>
+</html>

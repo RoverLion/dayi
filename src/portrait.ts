@@ -34,7 +34,7 @@ if(kind==1){
   float lidWater=lidFade*exp(-28.*lowerRim*lowerRim);
   float socket=lidFade*exp(-2.1*(lowerRim-.56)*(lowerRim-.56));
   skin*=1.+.006*pores+.006*variation-.033*stubble;
-  skin*=1.-vec3(.021,.045,.041)*socket;
+  skin*=1.-vec3(.012,.025,.024)*socket;
   skin+=vec3(.042,.036,.035)*lidWater;
   skin*=vec3(1.005,1.014,1.013)-vec3(.028,.016,.008)*beard;
   vec2 blushCoord=vec2((cheek-.102)*15.,(uv.y-.542)*11.);
@@ -84,7 +84,7 @@ if(kind==1){
   float side=smoothstep(.089,.153,cheek)*smoothstep(.45,.62,uv.y);
   skin*=1.+.035*side;
   vec3 tint=mix(ground,skin*1.025,face);
-  float relief=(.056*detail.r+.018*detail.g)*mix(1.,.58,face);
+  float relief=(.042*detail.r+.014*detail.g)*mix(1.,.52,face);
   tint*=1.+relief+vec3(.011,-.012,-.021)*detail.b;
   vec3 scatter=vec3(.57,.34,.23);
   float ndl=dot(N,light);
@@ -92,12 +92,16 @@ if(kind==1){
   vec3 ambience=vec3(.431,.439,.458)+.18*fill+.054*N.y+.097*bounce;
   vec3 direct=wrap*vec3(.422,.419,.409);
   vec3 beauty=.951*(ambience+direct)+vec3(.092,.093,.091);
+  // 正面大面积柔光补足眼窝、下颌和颈部，避免图集原有阴影与网格阴影叠加。
+  float portraitFill=smoothstep(.28,.38,loom.y)*(.55+.45*max(0.,N.z));
+  vec3 reflector=vec3(1.035,1.06,1.074);
+  beauty+=portraitFill*(vec3(.018,.029,.034)+.32*max(vec3(0.),reflector-beauty));
   float grazing=1.-clamp(N.z,0.,1.);
   vec3 subsurface=vec3(.059,.024,.013)*grazing*(.35+.65*fill);
   float facing=max(0.,dot(N,normalize(light+vec3(0.,0.,1.))));
   float zone=1.-smoothstep(.015,.06,cheek);
   float oil=.24+face*(.31*zone+.41*nose+.18*blush+.19*lips+.61*lowerLip);
-  float spec=.034*pow(facing,14.)+.069*pow(facing,96.)*oil;
+  float spec=.028*pow(facing,12.)+.052*pow(facing,75.)*oil;
   spec*=.63+detail.r*.46+detail.g*.24+face*(.31-.25*beard-.4*socket);
   spec+=.015*face*blush*pow(facing,6.)*(.58+.77*pores);
   spec+=face*.029*lowerLip*max(.0,N.z)*(.8+.7*variation);
@@ -146,25 +150,27 @@ if(kind==1){
   float locks=.53*sin(.58*sweep)+.34*sin(.94*sweep+curl*.056);
   float filament=fract(52.982*fract(floor((sweep+locks*.46)*2.7)*.06711056))-.5;
   float luster=exp(-pow(abs((curl-7.*locks+12.)/16.),2.));
-  vec3 comb=undertone*(.94+.25*locks+.34*filament)+vec3(.05,.041,.033)*luster;
+  vec3 comb=undertone*(.94+.25*locks+.39*filament)+vec3(.05,.041,.033)*luster;
   dye=mix(dye,comb,fore*mix(.84,.46,uv.z));
-  scatter*=1.-fore*.67;
+  // 发束在斜向窗光下形成较宽的亮带，细丝随发网运动。
+  scatter*=1.-fore*.47;
+  scatter+=fore*(.037+.016*locks+.013*filament)*luster;
   lit=dye*(.63+.21*fill+.183*bounce+.109*N.y+.125*end)
     +vec3(1.,.96,.931)*(gleam*scatter*faceLight+.049*rim)
     +vec3(.016,.014,.012)*edge;
 }else if(kind==3){
   vec2 cornea=(uv.xy-vec2(.291,.709))/.114;
-  vec2 eye=(cornea+vec2(.064*(uv.z*2.-1.)-.023,.117))*1.075;
+  vec2 eye=(cornea+vec2(.064*(uv.z*2.-1.)-.023,.084))*1.045;
   float radius=length(eye);
   float lower=smoothstep(-.43,.8,eye.y);
   float edgeOfIris=smoothstep(.79,1.,radius)*(.7+.30*max(0.,N.z));
   vec2 spoke=eye/max(radius,.001);
   float fibers=.54*sin(spoke.x*43.+spoke.y*22.+radius*5.)+.46*sin(spoke.y*58.+radius*9.);
   float amber=exp(-23.*(radius-.57)*(radius-.57));
-  vec3 iris=vec3(.153,.103,.079)+vec3(.414,.327,.233)*img.r*(.46+.93*lower);
+  vec3 iris=vec3(.122,.081,.065)+vec3(.343,.263,.212)*img.r*(.46+.93*lower);
   iris+=vec3(.064,.043,.019)*amber+vec3(.031,.023,.016)*fibers;
-  iris=mix(vec3(.044,.035,.035),iris,smoothstep(.386,.485,radius))*(1.-.42*edgeOfIris);
-  vec3 sclera=mix(vec3(.742,.688,.655),vec3(.644,.482,.437),smoothstep(1.02,2.18,radius));
+  iris=mix(vec3(.041,.034,.035),iris,smoothstep(.425,.525,radius))*(1.-.49*edgeOfIris);
+  vec3 sclera=mix(vec3(.698,.658,.641),vec3(.604,.467,.423),smoothstep(1.02,2.18,radius));
   vec3 eyeColor=mix(iris,sclera,smoothstep(.873,1.13,radius));
   float corner=smoothstep(1.14,2.41,abs(eye.x));
   float upperShade=1.-smoothstep(-.49,.11,eye.y-.10*eye.x*eye.x);

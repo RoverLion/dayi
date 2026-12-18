@@ -53,12 +53,72 @@ try {
     await page.waitForTimeout(1200)
     console.log(shape, hair, messages.length - start)
     assert.equal(messages.length - start, status)
-    assert.equal(messages.at(-1).personal, true)
+    assert.equal(messages.at(-1).personal, undefined)
+    assert.equal(messages.at(-1).styled, true)
+    assert.ok(messages.at(-1).headGuide?.startsWith('data:image/png;base64,'))
     if (status === 3 && shape === '鹅蛋脸') await see('复用本机成图')
   }
   assert.equal(new Set(messages.slice(start).map((m) => m.guide)).size, 3)
+  assert.equal(new Set(messages.slice(start).map((m) => m.headGuide)).size, 3)
   assert.deepEqual(errors, [])
   console.log('三套不同引导图，各触发一次真实精渲，返回同一组合复用成图')
+
+  const { existsSync, readFileSync } = await import('node:fs')
+  const detector = [
+    'face_landmarker.task',
+    'vision_bundle.mjs',
+    'vision_wasm_internal.js',
+    'vision_wasm_internal.wasm',
+    'vision_wasm_nosimd_internal.js',
+    'vision_wasm_nosimd_internal.wasm',
+  ]
+  if (detector.every((file) => existsSync('.local-ai/face/' + file))) {
+    // 与 portrait-room 一样，只在内存中取项目合成图集左半边的女模。
+    const { decode, encode } = await import('fast-png')
+    const { width, height, channels, data } = decode(readFileSync('assets/figure/portrait.png'))
+    const row = (width * channels) / 2
+    const pixels = Buffer.alloc(row * height)
+    for (let y = 0; y < height; y++) {
+      const offset = 2 * y * row
+      pixels.set(data.subarray(offset, offset + row), y * row)
+    }
+    const finishAndCheck = async (personal) => {
+      const before = messages.length
+      await tap('完成')
+      await see('本机 AI · 0°')
+      assert.ok(messages.length > before, '变更脸模后应重新请求试穿图')
+      for (const body of messages.slice(before)) {
+        assert.equal(body.personal, personal ? true : undefined)
+        assert.equal(body.styled, undefined)
+        if (personal) assert.equal(body.headGuide, undefined)
+        else assert.ok(body.headGuide?.startsWith('data:image/png;base64,'))
+      }
+      return messages.at(-1).guide
+    }
+    await tap('照片建脸')
+    const chooser = page.waitForEvent('filechooser')
+    await tap('用本人照片生成脸模')
+    await (await chooser).setFiles({
+      name: 'sample.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(encode({ width: width / 2, height, channels, data: pixels })),
+    })
+    await see('已拟合本人脸模 · 女模')
+    const fitted = await finishAndCheck(true)
+    await tap('照片建脸')
+    await tap('盘发')
+    await see('发型 · 盘发')
+    await see('已拟合本人脸模 · 女模')
+    const restyled = await finishAndCheck(true)
+    assert.notEqual(restyled, fitted, '本人脸模换发型后应重拍主图')
+    await tap('照片建脸')
+    await tap('移除脸模')
+    await see('脸型 · 原脸型')
+    await see('发型 · 原发型')
+    await finishAndCheck(false)
+    assert.deepEqual(errors, [])
+    console.log('照片拟合和换发型仅提交本人主图，移除后恢复默认近景')
+  } else console.log('未安装本机人脸检测器，跳过照片拟合回归')
 } finally {
   await browser?.close()
   server.kill()

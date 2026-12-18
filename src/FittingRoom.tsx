@@ -20,13 +20,14 @@ import { goods, type Garment, type Slot } from './engine'
 import type { Data } from './store'
 import { dress, patternOf, bound, garmentFit } from './fitting'
 import { garmentSurface } from './media'
-import { guideUri } from './angles'
+import { guideUri, type GuideTarget } from './angles'
 import { studio } from './studio'
 import { proportions, tailor, whiteModel, type Mesh } from './tailor'
 import { Btn, Title, Hit, ItemImage, Link, ui, subtle, ink, red, green, paper, fog } from './ui'
 import { StudioPhoto, useStudioPhoto, photoModes } from './StudioPhoto'
 import { usePersonalFace } from './FaceModel'
 import { applyHairStyle } from './hairStyle'
+import { shoulderHair } from './shoulderHair'
 import { applyPortrait } from './faceFit'
 import { LocalProgress } from './LocalProgress'
 
@@ -39,6 +40,24 @@ function yieldForInput() {
 }
 
 const slots: Slot[] = ['上衣', '下装', '连衣裙', '外套', '鞋履', '包袋']
+const upperZoom = 1.91
+const upperFocus = 0.222
+const portraitTop = 0.033
+
+// 特写从上身图居中取景，去掉顶端部分留白。导出时保留实际像素，不再插值或请求推理。
+async function portraitCrop(url: string, magnification: number) {
+  const image = document.createElement('img')
+  image.src = url
+  await image.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = 2 * Math.round(image.naturalWidth / magnification / 2)
+  canvas.height = (canvas.width * 3) / 2
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw Error('无法导出特写')
+  ctx.drawImage(image, (canvas.width - image.naturalWidth) / 2, -Math.round(image.naturalHeight * portraitTop))
+  return canvas.toDataURL('image/png')
+}
+
 export type FittingCamera = {
   yaw: number
   tilt: number
@@ -111,6 +130,7 @@ export function Viewer({
   const [tilt, tip] = useState(camera?.current?.tilt ?? 0.035)
   const [zoom, scale] = useState(camera?.current?.zoom ?? (inspect ? 4.35 : 1))
   const [portrait, detail] = useState(camera?.current?.portrait ?? false)
+  const headshot = portrait && zoom > 1
   const [dragging, setDragging] = useState(false)
   const [size, resize] = useState(0)
   const [auto, enable] = useState(camera?.current?.auto ?? true)
@@ -149,9 +169,8 @@ export function Viewer({
     () =>
       loadHuman(figure, model)
         .then((human) => {
-          if (!personal) return human
-          applyPortrait(human, personal.fit, model, personal.shape)
-          return applyHairStyle(human, personal.hair, model)
+          applyPortrait(human, personal?.fit, model, personal?.shape)
+          return personal ? applyHairStyle(human, personal.hair, model) : human
         })
         .catch(() => undefined),
     [figure, model, personal],
@@ -206,7 +225,7 @@ export function Viewer({
         if (!map) missing.push('织纹')
         show({
           weave: map,
-          meshes: [...body, ...items],
+          meshes: shoulderHair([...body, ...items]),
           missing,
           for: look,
           shape: figure,
@@ -223,10 +242,14 @@ export function Viewer({
   const viewing =
     state?.for === look && state.shape === figure && state.version === personal?.version
   const [paintedVersion, setPaintedVersion] = useState<string>()
-  const focus = inspect
-    ? 0.402
-    : { 上衣: 0.19, 下装: -0.16, 外套: 0.13, 连衣裙: 0, 包袋: -0.15, 鞋履: -0.4 }[active] *
-      Math.min(1, (zoom - 1) * 0.81)
+  const displayZoom = portrait && !headshot ? upperZoom : zoom
+  // 将上身成片的裁切位置逆投影到三维相机，以便和「看原模型」对齐。
+  const focus = portrait
+    ? upperFocus + ((0.5 - (headshot ? portraitTop : 0)) / upperZoom - 0.5 / displayZoom) / 0.88
+    : inspect
+      ? 0.402
+      : { 上衣: 0.19, 下装: -0.16, 外套: 0.13, 连衣裙: 0, 包袋: -0.15, 鞋履: -0.4 }[active] *
+        Math.min(1, (zoom - 1) * 0.81)
   const shot = useMemo(
     () => ({}),
     [ctx, state, viewing, yaw, tilt, zoom, focus, width, height, size, portrait, dragging, auto],
@@ -238,8 +261,8 @@ export function Viewer({
         state.meshes,
         yaw,
         tilt,
-        portrait ? 1.91 : zoom,
-        portrait ? 0.222 : focus,
+        displayZoom,
+        focus,
         state.shape,
         sample > 0,
         state.weave,
@@ -306,25 +329,28 @@ export function Viewer({
   const shotTilt = Number(tilt.toFixed(3))
   const closeup = portrait || (active === '上衣' && zoom >= 2.5)
   const capture = useCallback(
-    () =>
-      state && viewing
-        ? ctx?.render(
-            state.meshes,
-            (degrees * Math.PI) / 180,
-            shotTilt,
-            closeup ? 1.91 : 1,
-            closeup ? 0.222 : 0,
-            state.shape,
-            true,
-            state.weave,
-            true,
-          )
-        : undefined,
+    (target: GuideTarget) => {
+      if (!state || !viewing) return
+      // 独立绘制头肩近景，画幅覆盖模型高度的 29.2%，沿用主图的偏航和俯仰。
+      const head = target === 'head'
+      return ctx?.render(
+        state.meshes,
+        (degrees * Math.PI) / 180,
+        shotTilt,
+        head ? 1 / (0.88 * 0.292) : closeup ? upperZoom : 1,
+        head ? 0.41 : closeup ? upperFocus : 0,
+        state.shape,
+        true,
+        state.weave,
+        target,
+      )
+    },
     [state, viewing, ctx, degrees, shotTilt, closeup],
   )
   const ai = useStudioPhoto({
     portrait: closeup,
     faceVersion: personal?.version,
+    appearance: personal?.fit ? 'personal' : personal ? 'styled' : 'default',
     model,
     look,
     figure,
@@ -340,12 +366,14 @@ export function Viewer({
   // 小屏的鞋履和放大后的织纹需要完整可见，进度放到操作栏内。
   const inlineProgress = size < 500 || portrait || zoom > 1
   const [exportError, exportFailed] = useState(false)
-  function saveView() {
+  async function saveView() {
     if (!viewing || refined !== shot) return
     try {
       const link = document.createElement('a')
-      link.href = picture?.url ?? guideUri(ctx?.snapshot())
-      link.download = '搭衣-' + model + '-' + degrees + '度.png'
+      link.href = picture && headshot
+        ? await portraitCrop(picture.url, displayZoom / upperZoom)
+        : picture?.url ?? guideUri(ctx?.snapshot())
+      link.download = '搭衣-' + model + '-' + degrees + '度' + (headshot ? '-人像' : '') + '.png'
       link.click()
       exportFailed(false)
     } catch {
@@ -392,8 +420,8 @@ export function Viewer({
             picture={picture}
             width={size}
             height={viewHeight}
-            zoom={portrait ? 1 : closeup ? zoom / 1.91 : zoom}
-            focus={portrait ? 0 : closeup ? (focus - 0.222) * 1.91 : focus}
+            zoom={closeup ? displayZoom / upperZoom : displayZoom}
+            focus={closeup ? (focus - upperFocus) * upperZoom : focus}
             onFailure={ai.rejectImage}
           />
         )}
@@ -418,6 +446,7 @@ export function Viewer({
                 '放大',
                 Plus,
                 () => {
+                  if (headshot) return scale((z) => Math.min(5, z + 0.5))
                   detail(false)
                   scale((z) => Math.min((portrait ? 2 : z) + 0.5, inspect ? 5.1 : 4.5))
                 },
@@ -426,6 +455,7 @@ export function Viewer({
                 '缩小',
                 Minus,
                 () => {
+                  if (headshot) return scale((z) => (z <= 2.5 ? 1 : z - 0.5))
                   detail(false)
                   scale((z) => Math.max(inspect ? 2.9 : 1, (portrait ? 2 : z) - 0.5))
                 },
@@ -493,6 +523,26 @@ export function Viewer({
               ? '3D 精渲'
               : '3D 预览'}
           </Text>
+        )}
+        {portrait && !inspect && (
+          <Hit
+            label={headshot ? '返回上身' : '人像特写'}
+            on={() => scale(headshot ? 1 : 4.5)}
+            style={{
+              position: 'absolute',
+              bottom: 10,
+              right: 82,
+              paddingHorizontal: 10,
+              borderRadius: 20,
+              minHeight: 38,
+              backgroundColor: headshot ? green : '#ffffffcf',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 12, color: headshot ? paper : ink }}>
+              {headshot ? '返回上身' : '人像特写'}
+            </Text>
+          </Hit>
         )}
         {!inspect && (
           <Hit
@@ -606,7 +656,11 @@ export function Viewer({
                     ? '高清重绘，面孔和衣物细节可能变化'
                     : '降低重绘强度，尽量保留原始剪裁和纹理'}
             </Text>
-            {(ai.canCompare || ai.failed) && !ai.job && <Link text="重新生成" on={ai.regenerate} />}
+            {ai.job ? (
+              <Link text="取消生成" on={ai.cancel} />
+            ) : (ai.canCompare || ai.failed) && (
+              <Link text="重新生成" on={ai.regenerate} />
+            )}
           </View>
         </View>
       )}

@@ -330,6 +330,15 @@ function faceAtlas(fit: FaceFit, male: boolean): Raster {
   return { width: size * 2, height: rows, data }
 }
 
+// 预设女模在三维网格上收拢眼距和眉眼间距，略微上提唇线、舒展嘴角。
+// 使用与照片拟合相同的相对位移单位，不写入参考照片或检测点。
+const womanPreset: FaceFit['shape'] = {
+  spacing: -0.085, eye: -0.042, aperture: -0.075, brow: -0.0025, eyeSlope: -0.00037,
+  nose: 0.03, noseY: -0.0012, bridge: -0.00024, depth: -0.00025,
+  lips: 0.205, lipY: -0.0031, leftCorner: -0.00024, rightCorner: -0.00042, lipDepth: 0,
+  width: 0, jaw: -0.012, cheek: 0.00025, chinWidth: -0.018, chinDepth: 0, chin: 0.0005,
+}
+
 // 仅对刚创建的人体网格执行一次。眼睑、眼球、睫毛与眉片共用相同的空间变换。
 export function applyPortrait(
   human: Human,
@@ -342,8 +351,8 @@ export function applyPortrait(
   const eyeY = male ? 0.92985 : 0.92982
   const lipY = male ? 0.888 : 0.8902
   const contour = contourFor(shape, fit?.contour, male)
-  if (!fit && !contour) return human
-  const f = fit?.shape
+  const f = fit?.shape ?? (model === '女模' ? womanPreset : undefined)
+  if (!f && !contour) return human
   const reference = portraitTone(human.parts[0].texture, male)
   const color = fit?.skin.map((v, k) => clamp(v / reference[k], 0.3, 1.24))
   for (let part = 0; part < Math.min(4, human.parts.length); part++) {
@@ -366,8 +375,8 @@ export function applyPortrait(
         v[i] -= Math.sign(x) * 0.0033 * ear
         v[i + 1] -= (y - 0.922) * 0.13 * ear
       }
-      if (!f || !color) continue
-      if (!white && !part) {
+      if (!f) continue
+      if (color && !white && !part) {
         const amount = smooth(0.2, 0.55, v[i + 6])
         for (let k = 0; k < 3; k++) v[i + 6 + k] *= mix(1, color[k], amount)
       }

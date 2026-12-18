@@ -8,10 +8,10 @@ from unittest.mock import patch, Mock
 
 import numpy as np
 from PIL import Image
-from service.local_ai import recover_accessories
+from service.local_ai import decode_request, recover_accessories
 from service.local_ai import CACHE_LIMIT, CACHE_TTL, PREFIX, Busy, Studio, cache_key, decode_input, prompt_for, settings
 from service.identity import (SIZE, FaceRestorer, PortraitGuide, match_head_light, portrait_prompt,
-                              projection, recover_detail, reference_key)
+                              head_input, projection, recover_detail, reference_key)
 
 
 def body():
@@ -23,7 +23,61 @@ def body():
                        {"slot": "鞋履", "asset": 8}])
 
 
+def head_uri(color="white", size=(512, 512), mode="RGB"):
+    buf = io.BytesIO()
+    Image.new(mode, size, color).save(buf, "PNG")
+    return PREFIX + base64.b64encode(buf.getvalue()).decode()
+
+
 class LocalInputTest(unittest.TestCase):
+    def test_closeup_contract(self):
+        data, image = decode_request(dict(body(), headGuide=head_uri("red"), styled=True))
+        self.assertEqual(data["head"].size, (512, 512))
+        self.assertEqual(image.size, (640, 960))
+        self.assertEqual(tuple(head_input(image, data)[SIZE // 2, SIZE // 2]), (255, 0, 0))
+        other, _ = decode_request(dict(body(), headGuide=head_uri("blue"), styled=True))
+        self.assertNotEqual(reference_key(data), reference_key(other))
+        self.assertNotEqual(cache_key(data, image), cache_key(other, image))
+        self.assertNotEqual(reference_key(data), reference_key(dict(data, styled=False)))
+        self.assertNotEqual(cache_key(data, image), cache_key(dict(data, styled=False), image))
+        collar = data["head"].copy()
+        collar.paste("blue", (0, 360, 512, 512))
+        changed = dict(data, head=collar)
+        self.assertEqual(reference_key(data), reference_key(changed))
+        self.assertNotEqual(cache_key(data, image), cache_key(changed, image))
+        collar.putpixel((240, 282), (254, 0, 0))
+        default = dict(data, styled=False)
+        shadow = dict(changed, styled=False)
+        self.assertEqual(reference_key(default), reference_key(shadow))
+        self.assertNotEqual(cache_key(default, image), cache_key(shadow, image))
+        self.assertNotEqual(reference_key(data), reference_key(changed))
+        collar.putpixel((240, 230), (254, 0, 0))
+        self.assertNotEqual(reference_key(default), reference_key(shadow))
+        for field in [dict(personal=True), dict(yaw=106), dict(yaw=254), dict(styled=1),
+                      dict(headGuide=None), dict(headGuide=head_uri(size=(511, 512))),
+                      dict(headGuide=head_uri(mode="L")), dict(headGuide="file:///tmp/a.png"),
+                      dict(head=None), dict(head_hash="untrusted")]:
+            with self.subTest(field=list(field)), self.assertRaises(ValueError):
+                decode_request({**body(), "headGuide": head_uri(), **field})
+        with self.assertRaises(ValueError):
+            decode_request(dict(body(), personal=True, styled=True))
+
+    def test_closeup_projection(self):
+        data, image = decode_request(dict(body(), headGuide=head_uri("black")))
+        for yaw in [0, 30, 90, 255, 330]:
+            for tilt in [-.36, .035, .36]:
+                view = dict(data, yaw=yaw, tilt=tilt)
+                x, y, scale = projection(view, 512, 512, closeup=True)
+                self.assertTrue(0 < x < 512 and 0 < y < 512)
+                self.assertTrue(1600 < scale < 1900)
+                self.assertEqual((x, y, scale), projection(dict(view, framing="upper"), 512, 512,
+                                                           closeup=True))
+                # 同一三维锚点在裁切后的头像中央，不能随俯仰偏移。
+                head = data["head"].copy()
+                head.paste("red", (int(x) - 4, int(y) - 4, int(x) + 5, int(y) + 5))
+                pixels = head_input(image, dict(view, head=head))
+                self.assertGreater(pixels[SIZE // 2, SIZE // 2, 0], 240)
+
     def test_personal_portrait_avoids_shared_cache(self):
         data = dict(body(), personal=True)
         image = decode_input(data)
@@ -53,7 +107,9 @@ class LocalInputTest(unittest.TestCase):
                 self.assertLess(settings(dress)[3], settings(base)[3])
 
     def test_same_person(self):
-        data = body()
+        fallback = body()
+        self.assertNotEqual(reference_key(fallback), reference_key(dict(fallback, framing="upper")))
+        data, image = decode_request(dict(fallback, headGuide=head_uri()))
         key = reference_key(data)
         self.assertEqual(key, reference_key(dict(data, strength="fast", framing="upper", items=[])))
         for field in (dict(yaw=80), dict(tilt=.26), dict(model="男模")):
@@ -62,8 +118,7 @@ class LocalInputTest(unittest.TestCase):
         guide.views = OrderedDict()
         guide.restorer = Mock(side_effect=lambda pixels, _: pixels)
         pipe = Mock()
-        pipe.generate.return_value.data = np.full((1, 288, 288, 3), 132, np.uint8)
-        image = decode_input(data)
+        pipe.generate.return_value.data = np.full((1, SIZE, SIZE, 3), 132, np.uint8)
         self.assertIsNone(guide.portrait(pipe, image, data, lambda: True))
         self.assertFalse(guide.views)
         a = guide.portrait(pipe, image, data, lambda: False)
@@ -71,6 +126,7 @@ class LocalInputTest(unittest.TestCase):
         self.assertIs(a, b)
         self.assertIsNot(a, guide.portrait(pipe, image, dict(data, yaw=180), lambda: False))
         self.assertEqual(pipe.generate.call_count, 2)
+        self.assertEqual(pipe.generate.call_args.kwargs["width"], SIZE)
 
         guide.restorer.assert_called_once()
 
@@ -102,7 +158,7 @@ class LocalInputTest(unittest.TestCase):
 
     def test_projected_detail(self):
         ref = np.full((SIZE, SIZE, 3), 175, np.uint8)
-        ref[144:156, 106:126, :] = 38
+        ref[SIZE // 2:int(SIZE * .54), int(SIZE * .37):int(SIZE * .44), :] = 38
         for mode in ("full", "upper"):
             for tilt in (-.36, .035, .36):
                 data = dict(body(), framing=mode, tilt=tilt)
@@ -110,7 +166,7 @@ class LocalInputTest(unittest.TestCase):
                 for yaw in (0, 180):
                     frame = Image.new("RGB", (w, h), (175, 175, 175))
                     result = recover_detail(frame, Image.fromarray(ref), dict(data, yaw=yaw))
-                    self.assertEqual(result.width, w * (2 if mode == "full" else 1))
+                    self.assertEqual(result.width, w * 2 if mode == "full" else 768)
                     cx, cy, scale = projection(data, *result.size)
                     pixels = np.asarray(result)
                     self.assertTrue((pixels[int(cy + .07 * scale):] == 175).all())
@@ -141,7 +197,7 @@ class LocalInputTest(unittest.TestCase):
 
     def test_head_constraint(self):
         guide = PortraitGuide.__new__(PortraitGuide)
-        guide.portrait = lambda *_: Image.new("RGB", (288, 288), "gray")
+        guide.portrait = lambda *_: Image.new("RGB", (SIZE, SIZE), "gray")
         def encode(batch):
             _, _, h, w = batch[0].shape
             return [np.ones((1, 8, h//8, w//8), np.float32)]
@@ -293,7 +349,7 @@ class LocalInputTest(unittest.TestCase):
         near = prompt_for(dict(case, framing="upper", model="男模"))
         self.assertNotIn("loafers", near)
         self.assertIn("waist up", near)
-        self.assertIn("Japanese man", near)
+        self.assertIn("East Asian man", near)
 
     def test_stripes_and_upload_strength(self):
         for mode in ("fast", "natural", "faithful"):
@@ -305,6 +361,16 @@ class LocalInputTest(unittest.TestCase):
             self.assertNotIn("stripes", prompt_for(custom))
             self.assertLess(settings(stripe)[3], settings(base)[3])
             self.assertEqual(settings(stripe), settings(custom))
+
+    def test_oxford_preserves_collar_and_pocket(self):
+        for mode in ("fast", "natural", "faithful"):
+            base = dict(body(), strength=mode)
+            oxford = dict(base, items=[{"slot": "上衣", "asset": 1}])
+            self.assertEqual(settings(oxford)[:3], settings(base)[:3])
+            self.assertLess(settings(oxford)[3], settings(base)[3])
+            self.assertIn("pointed collar", prompt_for(oxford))
+            self.assertIn("chest patch pocket", prompt_for(oxford))
+            self.assertIn("six buttons", prompt_for(oxford))
 
     def test_accessory_visibility(self):
         case = dict(body(), items=[dict(slot="包袋", asset=10), dict(slot="鞋履", asset=9)])

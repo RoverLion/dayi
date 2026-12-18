@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass
+import hashlib
 import math
 
 import numpy as np
@@ -18,19 +19,30 @@ class Identity:
 
 # 仅支持随应用发布的模型。人物版本独立于身材、服装和机位。
 PRESETS = {
-    "女模": Identity("dayi-woman-v4", 13, "adult East Asian woman, long dark brown hair"),
-    "男模": Identity("dayi-man-v4", 37, "adult East Asian man, short dark hair, clean shaven"),
+    "女模": Identity("dayi-woman-v5", 37, "woman, long dark hair"),
+    "男模": Identity("dayi-man-v5", 37, "man, short dark hair, clean shaven"),
 }
-SIZE = 288
+SIZE = 448
 SPAN = .226
 GROUND = (235, 233, 228)
 
 
 def reference_key(data):
-    return PRESETS[data["model"]].revision, data["yaw"], round(data.get("tilt", .035), 3)
+    # 独立特写的采样精度与主图构图无关。旧客户端从主图裁切，不能将全身低清裁图复用于上身。
+    source = data["framing"]
+    if "head" in data:
+        # 默认人物只校验发顶至眼下。换装时下颌会受到衣领阴影影响，细微色差不应触发重绘。
+        # 手选脸型和发型仍检查到唇部，避免不同预设复用同一头像。
+        head = data["head"]
+        cx, cy, scale = projection(data, *head.size, closeup=True)
+        lower = .043 if data.get("styled") else .018
+        box = (int(cx - .086 * scale), 0, int(cx + .086 * scale), int(cy + lower * scale))
+        source = hashlib.sha256(head.crop(box).tobytes()).digest()
+    return (PRESETS[data["model"]].revision, data["yaw"], round(data.get("tilt", .035), 3),
+            data.get("styled", False), source)
 
 
-def projection(data, width, height):
+def projection(data, width, height, *, closeup=False):
     # 对应 studio.ts 的转台、俯仰、焦点和透视除法。单位为归一化人体高度。
     upper = data["framing"] == "upper"
     angle, tilt = math.radians(data["yaw"]), data.get("tilt", .035)
@@ -38,8 +50,11 @@ def projection(data, width, height):
     z = -.005 * math.cos(angle) + .003 * math.sin(angle)
     y = .424
     depth = y * math.sin(tilt) + z * math.cos(tilt)
-    scale = height * .88 * (1.91 if upper else 1) / (1 - .355 * depth)
-    row = y * math.cos(tilt) - z * math.sin(tilt) - (.222 if upper else 0)
+    # 独立头部镜头对应 FittingRoom 的 512 方图。围绕同一三维锚点取样，保留俯仰造成的偏移。
+    span = 1 / .292 if closeup else .88 * (1.91 if upper else 1)
+    focus = .41 if closeup else (.222 if upper else 0)
+    scale = height * span / (1 - .355 * depth)
+    row = y * math.cos(tilt) - z * math.sin(tilt) - focus
     return width / 2 + scale * x, height / 2 - scale * row, scale
 
 
@@ -48,23 +63,27 @@ def fade(start, end, x):
     return t * t * (3 - 2 * t)
 
 
-def head_input(image, data):
-    cx, cy, scale = projection(data, *image.size)
+def head_input(image, data, size=SIZE):
+    closeup = "head" in data and not data.get("personal")
+    if closeup:
+        image = data["head"]
+    cx, cy, scale = projection(data, *image.size, closeup=closeup)
     r = scale * SPAN / 2
-    crop = image.transform((SIZE, SIZE), Image.Transform.EXTENT, (cx-r, cy-r, cx+r, cy+r),
+    crop = image.transform((size, size), Image.Transform.EXTENT, (cx-r, cy-r, cx+r, cy+r),
                            Image.Resampling.BICUBIC, fillcolor=GROUND)
     # 让衣领以下渐隐，保持下颌、耳朵和发际线。越界处沿用摄影棚底色。
-    y, x = np.ogrid[:SIZE, :SIZE]
-    edge = fade(.083, .062, (y / SIZE - .5) * SPAN)
-    edge = edge * fade(.109, .083, abs(x / SIZE - .5) * SPAN)
+    y, x = np.ogrid[:size, :size]
+    edge = fade(.083, .062, (y / size - .5) * SPAN)
+    edge = edge * fade(.109, .083, abs(x / size - .5) * SPAN)
     rgb = np.asarray(crop, dtype=np.float32)
     return (GROUND + (rgb - GROUND) * edge[..., None]).astype(np.uint8)
 
 
 def match_head_light(guide, generated):
     """按同机位三维肤色修正预设头像的曝光漂移，保留原有高光和五官。"""
-    y, x = np.ogrid[:SIZE, :SIZE]
-    face = ((x / SIZE - .5) / .19) ** 2 + ((y / SIZE - .51) / .20) ** 2 < 1
+    size = guide.shape[0]
+    y, x = np.ogrid[:size, :size]
+    face = ((x / size - .5) / .19) ** 2 + ((y / size - .51) / .20) ** 2 < 1
     source = guide.astype(np.float32)
     result = generated.astype(np.float32)
 
@@ -89,12 +108,24 @@ def portrait_prompt(data):
     yaw = data["yaw"]
     angle = min(yaw, 360 - yaw)
     side = "right" if yaw < 180 else "left"
-    view = ("front view, looking at camera" if angle < 18 else
+    view = ("looking at camera" if angle < 18 else
             ("three quarter view" if angle < 68 else "side profile") + " facing " + side)
-    eyes = "brown eyes with soft catchlights" if angle < 68 else "visible eye in profile"
-    return (f"Photographic headshot of an {PRESETS[data['model']].description}, {view}, "
-            f"relaxed expression, gently closed lips, {eyes}, natural brows, "
-            "lifelike skin texture, soft studio light, warm grey background, sharp focus, 85mm lens")
+    eyes = "brown eyes" if angle < 68 else "one visible eye"
+    person = PRESETS[data['model']].description
+    if data.get("styled"):
+        person = person.replace("short dark hair", "dark hair").replace("long dark hair", "dark hair")
+    return (f"Unretouched portrait photo of a 28 year old East Asian {person}, "
+            f"a warm sincere closed mouth smile, {view}, natural bare face, {eyes}, "
+            "detailed skin texture with pores, soft window light, 85mm f2, neutral backdrop")
+
+
+def skin_patches(dx, dy, pixels):
+    """只在前额和双颊的中间调保留细纹，避开眉眼、鼻翼和唇线。"""
+    brow = (dx / .020) ** 2 + ((dy + .013) / .009) ** 2
+    cheeks = ((abs(dx) - .022) / .013) ** 2 + ((dy - .029) / .011) ** 2
+    r, g, b = pixels.astype(np.float32, copy=False).transpose(2, 0, 1)
+    skin = fade(80, 127, g) * fade(6, 26, r - b) * fade(253, 229, r)
+    return fade(1., .22, np.minimum(brow, cheeks)) * skin
 
 
 class FaceRestorer:
@@ -112,14 +143,15 @@ class FaceRestorer:
     def __call__(self, pixels, data):
         yaw = data["yaw"]
         tilt = data.get("tilt", .035)
-        amount = .68 * fade(30, 10, min(yaw, 360 - yaw)) * fade(.22, .09, abs(tilt))
+        amount = .48 * fade(30, 10, min(yaw, 360 - yaw)) * fade(.22, .09, abs(tilt))
         if self.model is None or amount <= 0 or data.get("personal"):
             return pixels
-        # 当前网格双眼间距约为身高的 3.66%，对齐到 GFPGAN 的 512 像素人脸坐标系。
-        scale = SIZE / SPAN
-        ratio = .0366 * scale / 127
-        cx = SIZE * .485 + .043 * scale * math.sin(math.radians(yaw))
-        cy = SIZE * .518 + .045 * scale * (tilt - .035)
+        # 按各预设的三维眼距对齐到 GFPGAN 的 512 像素人脸坐标系。
+        size = pixels.shape[0]
+        scale = size / SPAN
+        ratio = (.0337 if data["model"] == "女模" else .0366) * scale / 127
+        cx = size * .485 + .043 * scale * math.sin(math.radians(yaw))
+        cy = size * .518 + .045 * scale * (tilt - .035)
         left, top = cx - ratio * 256, cy - ratio * 240
         crop = Image.fromarray(pixels).transform(
             (512, 512), Image.Transform.AFFINE, (ratio, 0, left, 0, ratio, top),
@@ -132,11 +164,13 @@ class FaceRestorer:
             self.model = None
             print(f"跳过面部修复模型，推理失败 {error}", flush=True)
             return pixels
-        y, x = np.ogrid[:SIZE, :SIZE]
+        y, x = np.ogrid[:size, :size]
         radius = np.hypot((x - cx) / (.042 * scale), (y - cy - .011 * scale) / (.049 * scale))
-        weight = amount * fade(1.18, .80, radius)
+        # 还原模型在面部平坦区会抹掉微小的明暗变化；保留原参考中已有的肤质。
+        skin = skin_patches((x - cx) / scale, (y - cy) / scale + .004, pixels)
+        weight = amount * fade(1.18, .80, radius) * (1 - .60 * skin)
         restored = Image.fromarray(rgb).transform(
-            (SIZE, SIZE), Image.Transform.AFFINE,
+            (size, size), Image.Transform.AFFINE,
             (1/ratio, 0, -left/ratio, 0, 1/ratio, -top/ratio), Image.Resampling.BICUBIC)
         return np.rint(pixels + weight[..., None] * (np.asarray(restored, np.float32) - pixels)).astype(np.uint8)
 
@@ -146,6 +180,9 @@ def recover_detail(frame, ref, data):
     full = data["framing"] == "full"
     if full:
         frame = frame.resize((frame.width * 2, frame.height * 2), Image.Resampling.LANCZOS)
+    elif data.get("strength") == "natural":
+        # 上身特写投影约 440 像素，保留局部单独生成的睫毛、唇纹及发际线。
+        frame = frame.resize((768, 1152), Image.Resampling.LANCZOS)
     yaw = data["yaw"]
     angle = min(yaw, 360 - yaw)
     if angle >= 106:
@@ -154,7 +191,7 @@ def recover_detail(frame, ref, data):
     left, top = max(0, int(cx - .10 * scale)), max(0, int(cy - .09 * scale))
     right, bottom = min(frame.width, math.ceil(cx + .10 * scale)), min(frame.height, math.ceil(cy + .08 * scale))
     region = frame.crop((left, top, right, bottom))
-    extent = tuple(SIZE * (.5 + (i - center) / (scale * SPAN))
+    extent = tuple(ref.width * (.5 + (i - center) / (scale * SPAN))
                    for i, center in ((left, cx), (top, cy), (right, cx), (bottom, cy)))
     detail = ref.transform(region.size, Image.Transform.EXTENT, extent, Image.Resampling.BICUBIC)
     y, x = np.ogrid[top:bottom, left:right]
@@ -162,7 +199,7 @@ def recover_detail(frame, ref, data):
     dy = (y + .5 - cy) / scale
     distance = np.hypot(dx / .045, (dy - .011 - .045 * (data.get("tilt", .035) - .035)) / .057)
     weight = fade(1.33, .77, distance) * fade(.069, .051, dy)
-    weight *= fade(106, 55, angle) * (.98 if full else .87)
+    weight *= fade(106, 55, angle) * (.98 if full else .95)
     if data.get("personal"):
         # 本人模式仅取当前三维渲染的细节，降低网格边缘和纹理噪声。
         weight *= .68
@@ -173,9 +210,21 @@ def recover_detail(frame, ref, data):
     base = np.asarray(region, np.float32)
     high = np.asarray(detail, np.float32)
     # 保留整图的低频明暗变化，补偿缩放时丢失的睫毛、眼睑和唇线。
-    high = high + .19 * (high - smooth(detail, .0016))
-    high += .52 * (smooth(region, .013) - smooth(detail, .013))
-    result = base + weight[..., None] * (high - base)
+    fine = high - smooth(detail, .0016)
+    target = high + .11 * fine + .34 * (smooth(region, .013) - smooth(detail, .013))
+    result = base + weight[..., None] * (target - base)
+    front = fade(80, 40, angle) * fade(.33, .14, abs(data.get("tilt", .035)))
+    if front > 0 and not data.get("personal"):
+        # 仅传递明度高频。发缝、背景、肤色或轮廓在两图中不一致时，不覆盖原来的明暗。
+        strands = (fine[..., 0] + 2 * fine[..., 1] + fine[..., 2]) * .25
+        vertical = dy - .045 * (data.get("tilt", .035) - .035)
+        skin = skin_patches(dx, vertical, high) * weight
+        crown = fade(-.083, -.067, dy) * fade(-.009, -.028, vertical)
+        crown = crown * fade(.062, .041, abs((x + .5 - cx) / scale))
+        dark = fade(96, 63, np.maximum(base, high).max(axis=2))
+        hair = crown * dark * (1 - .75 * weight)
+        texture = .30 * skin * np.clip(strands, -3, 3) + .88 * hair * np.clip(strands, -9, 9)
+        result += (front * texture)[..., None]
     frame.paste(Image.fromarray(np.clip(np.rint(result), 0, 255).astype(np.uint8)), (left, top))
     return frame
 
@@ -195,8 +244,11 @@ class HeadConstraint:
 
 
 class PortraitGuide:
-    def __init__(self, model_path):
-        self.encoder = ov.Core().compile_model(
+    size = SIZE
+
+    def __init__(self, model_path, encoder=None, size=SIZE):
+        self.size = size
+        self.encoder = encoder if encoder is not None else ov.Core().compile_model(
             str(model_path / "vae_encoder" / "openvino_model.xml"), "CPU",
             {"INFERENCE_NUM_THREADS": 6, "NUM_STREAMS": "1"})
         self.restorer = FaceRestorer(model_path.parent / "gfpgan_1.4.onnx")
@@ -207,27 +259,30 @@ class PortraitGuide:
         if data.get("personal"):
             return Image.fromarray(head_input(image, data))
         key = reference_key(data)
-        if key in self.views:
+        cacheable = not data.get("styled") or "head" in data
+        if cacheable and key in self.views:
             self.views.move_to_end(key)
             return self.views[key]
         identity = PRESETS[data["model"]]
         yaw = data["yaw"]
         angle = min(yaw, 360 - yaw)
-        pixels = head_input(image, data)
+        pixels = head_input(image, data, self.size)
         # 背面不使用人脸提示，保留三维模型本身的发型与朝向。
-        if angle < 111:
+        if angle < 106:
             prompt = portrait_prompt(data)
             out = pipe.generate(
-                prompt, ov.Tensor(pixels[None].copy()), width=SIZE, height=SIZE,
-                strength=.28 if angle < 68 else .21, num_inference_steps=2,
+                prompt, ov.Tensor(pixels[None].copy()), width=self.size, height=self.size,
+                strength=.38 if angle < 68 else .21, num_inference_steps=4,
                 guidance_scale=8., rng_seed=identity.seed, callback=lambda *_: cancelled())
-            if cancelled():
+            if out is None or cancelled():
                 return None
             pixels = match_head_light(pixels, self.restorer(out.data[0], data))
             if cancelled():
                 return None
         # 仅在本机内存缓存同一人物的视角参考，单独限制数量，不缓存输入图。
         result = Image.fromarray(pixels)
+        if not cacheable:
+            return result
         self.views[key] = result
         if len(self.views) > 12:
             self.views.popitem(last=False)
@@ -244,7 +299,7 @@ class PortraitGuide:
         top = max(0, math.floor((cy - .109 * scale) / 8))
         bottom = min(height // 8, math.ceil((cy + .101 * scale) / 8))
         # 在采样网格对齐的小窗口编码，避免裁剪取整使五官在全身和近景之间漂移。
-        box = tuple(SIZE * (.5 + (i * 8 - center) / (scale * SPAN))
+        box = tuple(ref.width * (.5 + (i * 8 - center) / (scale * SPAN))
                     for i, center in ((left, cx), (top, cy), (right, cx), (bottom, cy)))
         area = ref.transform(((right-left)*8, (bottom-top)*8), Image.Transform.EXTENT, box,
                              Image.Resampling.BICUBIC, fillcolor=GROUND)

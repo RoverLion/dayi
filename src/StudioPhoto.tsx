@@ -13,6 +13,7 @@ import {
   rejectStudioImage,
   resetStudio,
   startStudio,
+  stopStudio,
   studioTask,
   subscribeStudio,
 } from './studioJobs'
@@ -20,12 +21,13 @@ import type { Garment } from './engine'
 import { isClay, type Model } from './human'
 import type { Figure } from './tailor'
 import { cachedPhoto, sceneKey, type Picture } from './studioCache'
-import { guideUri, type Pixels } from './angles'
+import { captureRequest, type Capture } from './angles'
 type Props = {
   model: Model
   look: Garment[]
   figure: Figure
   faceVersion?: string
+  appearance: 'default' | 'styled' | 'personal'
   degrees: number
   tilt: number
   portrait: boolean
@@ -33,7 +35,7 @@ type Props = {
   fitting: boolean
   enabled: boolean
   mode: keyof typeof photoModes
-  capture: () => Pixels | undefined
+  capture: Capture
 }
 export async function clearStudioCache() {
   resetStudio()
@@ -55,6 +57,7 @@ export function useStudioPhoto({
   look,
   figure,
   faceVersion,
+  appearance,
   degrees,
   tilt,
   portrait,
@@ -96,7 +99,7 @@ export function useStudioPhoto({
   const snapshot = useSyncExternalStore(subscribeStudio, studioTask, studioTask)
   const current = active && snapshot?.key === key ? snapshot : undefined
   const job = current?.phase === 'running' ? current.job : undefined
-  const failed = current?.phase === 'failed' || broken === key
+  const failed = (!!current && current.phase !== 'running' && current.phase !== 'done') || broken === key
   const photo = useMemo(() => {
     if (!active || !ready) return
     const hit = cachedPhoto(key)
@@ -137,10 +140,10 @@ export function useStudioPhoto({
       room,
       degrees,
       () =>
-        JSON.stringify({
+        captureRequest(capture, {
           regenerate: force || undefined,
-          personal: faceVersion ? true : undefined,
-          guide: guideUri(capture()),
+          personal: appearance === 'personal' || undefined,
+          styled: appearance === 'styled' || undefined,
           yaw: degrees,
           tilt: Number(tilt.toFixed(5)),
           model,
@@ -165,7 +168,8 @@ export function useStudioPhoto({
       start(false)
     }
     pending.current = run
-    const timer = setTimeout(run, 850)
+    // 拖动时 ready 为 false。停稳后只合并连续换装，精渲帧可同时完成。
+    const timer = setTimeout(run, 320)
     if (document.hidden) run()
     return () => {
       clearTimeout(timer)
@@ -176,6 +180,10 @@ export function useStudioPhoto({
   function describe() {
     if (!active) return ''
     if (broken === key) return '图片加载失败，已保留 3D'
+    if (current?.phase === 'cancelled') return photo ? '已取消，保留原图' : '已取消生成'
+    if (current?.phase === 'timeout') return '生成超时，可重新生成'
+    if (current?.phase === 'busy') return '本机繁忙，请稍后重试'
+    if (current?.phase === 'offline') return service === 'ready' ? '连接已恢复，可重新生成' : '本机 AI 未连接'
     if (failed) return photo ? '重新生成失败，已保留原图' : '本机生成失败，保留 3D'
     if (job) return photo ? '重新生成中' : '正在生成试穿图'
     if (service === 'starting' && !photo) return '本机 AI 正在加载'
@@ -191,6 +199,7 @@ export function useStudioPhoto({
     canCompare: !!photo,
     toggle: () => compare((v) => !v),
     failed,
+    cancel: () => { if (job) stopStudio(job.id) },
     rejectImage: () => {
       if (photo && rejectStudioImage(key, photo.id)) setBroken(key)
     },

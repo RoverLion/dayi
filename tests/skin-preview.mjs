@@ -16,7 +16,8 @@ try {
   browser = await chromium.launch({
     channel: process.env.BROWSER_CHANNEL || 'chrome',
     headless: true,
-    args: ['--enable-unsafe-swiftshader'],
+    // 固定软件光栅器，避免不同显卡的末位取整影响下方逐字节复位检查。
+    args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
   })
   const page = await browser.newPage({
     viewport: { width: 1240, height: 880 },
@@ -122,7 +123,7 @@ try {
     const zones = { cheek, neck, arm, forearm }
     if (name === 'dress')
       zones.chest = region(shot, [
-        [226, 244],
+        [245, 244], // 避开女模左肩长发及其投影
         [279, 244],
       ])
     if (!baseline)

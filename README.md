@@ -35,6 +35,10 @@ npm run local:ai
 
 可选运行 `npm run local:portrait` 安装约 340 MB 的 GFPGAN v1.4，重启 `npm run local:ai` 后生效。只增强预设模特的近正面，使用本人脸模时跳过。
 
+配有 NVIDIA 显卡的 Windows x64 电脑可在完成 `local:setup` 后运行一次 `npm run local:cuda`，安装约 2.75 GB 的 PyTorch CUDA 12.8 安装包及依赖。安装位置为 `.local-ai/cuda-packages`，沿用原有模型。重启 `npm run local:ai`，在 [推理状态](http://127.0.0.1:4181/health) 中查看 `device`。自动模式优先使用 CUDA，未安装、加速不可用或可用显存不足时使用 CPU。因显存不足切换到 CPU 后，服务会在至少 60 秒后的下一个未命中缓存的任务上重新检查。手动指定 CPU 可在启动前设置 `$env:DAYI_DEVICE='CPU'`，恢复自动检测用 `$env:DAYI_DEVICE='AUTO'`。
+
+本机测试的实测时间、样片位置与离线恢复步骤见[棚拍优化记录](docs/render-progress.md)。
+
 终端 B 启动网页。若上面的预览仍在运行，直接刷新页面即可。
 
 ```sh
@@ -45,6 +49,14 @@ npm run preview
 [推理健康检查](http://127.0.0.1:4181/health) 的 `status` 和 [网页能力接口](http://127.0.0.1:4178/api/capabilities) 的 `localState` 均应为 `ready`。选择女模或男模，穿上单品，停稳后查看进度。白模或推理不可用时保留 3D 预览。
 
 生成时可以去逛衣柜或切换浏览器标签。点底部「查看进度」或「查看成图」返回原机位。请保持网页打开、本机运行且服务在线，刷新或关闭网页会中断任务。换装、旋转或关闭精渲会取消旧任务。相同机位和穿搭会复用缓存，点「重新生成」可重绘。
+
+等待过久可在试衣间点「取消生成」，保留原图或 3D 预览，之后再点「重新生成」。如需确认是否有任务积压，[网页能力接口](http://127.0.0.1:4178/api/capabilities) 的 `queued` 是该预览进程的等待数，[推理状态](http://127.0.0.1:4181/health) 的 `busy`、`stage` 和 `elapsedSeconds` 分别表示是否有正在运行的任务、当前阶段和任务耗时。进度查询暂时失败不会额外提交图片。
+
+### 查看人像
+
+在「试穿这套」选择女模或男模，点「看上身」和「自然棚拍」。生成后点「人像特写」，可放大检查眉眼、发丝和肤质，点「保存棚拍图」导出当前特写。点「返回上身」即可查看和保存完整上身图。两种构图共用同一次生成。
+
+默认女模采用肩前长发。预设模特会额外渲染一张同角度的三维头部近景，在本机进行局部重绘和细节融合。本人照片拟合模式仅使用当前试穿主画面，不额外拍摄头部，不使用预设人物修复。AI 离线时仍可用「人像特写」检查 3D 模型。
 
 ## 前后端与技术栈
 
@@ -57,7 +69,7 @@ npm run preview
 | 3D 试穿 | [src/studio.ts](src/studio.ts)、[src/studioForm.ts](src/studioForm.ts) · Expo GL、WebGL、GLSL、[Mint 人台与 MakeHuman 头部和手部](assets/figure/SOURCES.md)、参数化服饰、高斯发丝和 [Blender 参考网格批量校准](docs/implementation.md#批量校准后颈) |
 | 网页后端 | [service/preview.mjs](service/preview.mjs)、[service/tryon.mjs](service/tryon.mjs) · Node.js 原生 HTTP，在本机 4178 端口提供静态页面和同源 API |
 | 本人脸模 | [service/face.mjs](service/face.mjs)、[src/faceFit.ts](src/faceFit.ts)、[src/hairStyle.ts](src/hairStyle.ts) · MediaPipe Face Landmarker、Image Segmenter、WebAssembly、三维网格与高斯发丝 |
-| 推理后端 | [service/local_ai.py](service/local_ai.py)、[service/identity.py](service/identity.py) · Python 3.12、OpenVINO GenAI 2026.5、LCM DreamShaper v7 INT8、可选 GFPGAN v1.4、NumPy、Pillow，在本机 4181 端口用 CPU 推理 |
+| 推理后端 | [service/local_ai.py](service/local_ai.py)、[service/identity.py](service/identity.py) · Python 3.12、OpenVINO GenAI 2026.5、LCM DreamShaper v7 INT8、可选 GFPGAN v1.4 与 [PyTorch CUDA](service/cuda_lcm.py)、NumPy、Pillow，在本机 4181 端口推理 |
 | 测试 | Node.js Test Runner、Playwright Core、Python unittest |
 
 ## 开发与验证
@@ -70,6 +82,7 @@ npm run preview
 | 类型检查与单元测试 | 依次运行 `npm run check`、`npm test` |
 | 网页交互与模特切换 | 安装 Chrome，先执行 `npm run build:web`，再执行 `npm run test:web`、`node tests/model-preview.mjs`、`node tests/nape-preview.mjs` |
 | 本机 AI 回归 | 导出网页、安装 Chrome 并启动推理服务后，运行 `npm run test:local` |
+| 人像对照 | 运行 `node tests/photo-quality.mjs` 验证男女自然棚拍、特写导出与缓存。新旧截图齐全后，用浏览器打开 [对照页](tests/photo-compare.html) |
 | 导出移动端资源 | `npm run build:native` 输出到 `dist/native/`，生成 APK 或 IPA 还需原生构建和签名 |
 
 Expo 开发服务和原生端当前提供 3D 试穿，脸模与 AI 棚拍需使用 `npm run preview`。若预览未显示最新代码，重新运行 `npm run build:web` 并刷新页面。端口占用时可在 PowerShell 运行 `$env:PORT='4179'` 后启动预览，改用对应端口访问。不同端口的浏览器数据相互独立。

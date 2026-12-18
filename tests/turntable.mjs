@@ -18,6 +18,8 @@ const upperPending = Promise.withResolvers()
 const clearing = Promise.withResolvers()
 let progressCount = 0
 let queued = false
+let progressMode = 'normal'
+const stalledProgress = Promise.withResolvers()
 const requests = []
 let redrawCount = 0
 let clearCount = 0
@@ -26,10 +28,40 @@ let currentStep = 1
 const errors = []
 let browser
 
+function inspectHeadGuide({ headGuide, yaw }) {
+  assert.ok(headGuide.startsWith('data:image/png;base64,'))
+  const bytes = Buffer.from(headGuide.split(',')[1], 'base64')
+  const { width, height, data, channels, depth } = decode(bytes, { checkCrc: true })
+  assert.deepEqual([width, height, channels, depth], [512, 512, 4, 8])
+  // 只比较头部范围，避开随换装变化的领口。转到侧面后，脸应移到发束前方。
+  let hair = 0, skin = 0, hairX = 0, skinX = 0
+  for (let y = 0; y < 360; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * channels
+      const r = data[i], g = data[i + 1], b = data[i + 2]
+      if (data[i + 3] < 240) continue
+      if (r < 90) {
+        hair++
+        hairX += x
+      }
+      if (r > 125 && r - g > 9 && g > 65 && r - b > 12 && b < 180) {
+        skin++
+        skinX += x
+      }
+    }
+  }
+  assert.ok(hair > 5000 && skin > 1000, '头部近景应包含足够的头发与皮肤细节')
+  const offset = skinX / skin - hairX / hair
+  if (yaw === 0) assert.ok(Math.abs(offset) < 20, '正面近景应居中')
+  if (yaw === 30 || yaw === 90) assert.ok(offset > 20, '斜面和侧面近景应朝向画面右侧')
+}
+
 function inspectGuide(body) {
+  const needsHead = Math.min(body.yaw, 360 - body.yaw) < 106
   assert.deepEqual(Object.keys(body).sort(), [
     'framing',
     'guide',
+    ...(needsHead ? ['headGuide'] : []),
     'items',
     'model',
     ...(body.regenerate === true ? ['regenerate'] : []),
@@ -42,6 +74,8 @@ function inspectGuide(body) {
   assert.ok(['full', 'upper'].includes(body.framing))
   assert.ok(Number.isFinite(body.tilt) && Math.abs(body.tilt) <= 0.36)
   assert.ok(Number.isInteger(body.yaw) && body.yaw >= 0 && body.yaw < 360)
+  assert.ok(Buffer.byteLength(JSON.stringify(body)) <= 3_600_000)
+  if (needsHead) inspectHeadGuide(body)
   assert.equal(body.items.length, 3)
   for (const item of body.items) {
     assert.ok(Object.keys(item).every((k) => ['asset', 'slot', 'fabric', 'color'].includes(k)))
@@ -136,6 +170,14 @@ try {
       progressCount++
       if (queued)
         return route.fulfill({ json: { stage: 'waiting', step: 0, total: 0, queued: true } })
+      if (progressMode === 'waiting')
+        return route.fulfill({ json: { stage: 'waiting', step: 0, total: 0 } })
+      if (progressMode === 'offline')
+        return route.fulfill({ status: 503, json: { error: 'unavailable' } })
+      if (progressMode === 'stalled') {
+        await stalledProgress.promise
+        return route.abort().catch(() => {})
+      }
       return route.fulfill({
         json: { stage: currentStep === 1 ? 'denoising' : 'decoding', step: currentStep, total: 2 },
       })
@@ -353,6 +395,17 @@ try {
   await tap('返回试衣间')
   await visible('AI · 排队中')
   queued = false
+  progressMode = 'waiting'
+  await visible('AI · 准备中')
+  progressMode = 'offline'
+  await visible('AI · 进度暂不可用')
+  queued = true
+  await visible('AI · 排队中')
+  queued = false
+  progressMode = 'stalled'
+  await visible('AI · 进度暂不可用')
+  progressMode = 'normal'
+  stalledProgress.resolve()
   await visible('AI · 还原细节')
   await tap('返回')
   await visible('试穿图正在生成')
@@ -367,12 +420,19 @@ try {
   await tap('快速预览')
   await visible('复用本机成图')
   assert.equal(requests.length, sent, '切回已有档位应该瞬时复用')
-  // 停稳不足 850 毫秒切走，等到网页隐藏时仍要发出请求。
+  // 停稳防抖期内切走，等到网页隐藏时仍要发出请求。
   const hiddenRequest = nextRequest()
   await tap('右转')
   await hidden(true)
   assert.equal((await hiddenRequest).postDataJSON().yaw, 30)
   await hidden(false)
+  await tap('取消生成')
+  await visible('已取消生成')
+  await page.waitForTimeout(700)
+  assert.equal(requests.length, sent + 1, '主动取消后不能自动重新排队')
+  const resumed = nextRequest()
+  await tap('重新生成')
+  assert.equal((await resumed).postDataJSON().yaw, 30)
   await bar.waitFor()
   await tap('返回')
   await visible('试穿图正在生成')
@@ -399,13 +459,14 @@ try {
   assert.equal(await page.getByRole('button', { name: '返回试衣间' }).count(), 0)
   const uncached = await change('试穿这套', 0)
   await shown(uncached)
-  assert.equal(requests.length, sent + 3, '清空资料后再次进入应重新生成')
+  assert.equal(requests.length, sent + 4, '清空资料后再次进入应重新生成')
   for (const body of requests) inspectGuide(body)
   assert.deepEqual(errors, [])
   console.log(
     '本机试穿、正侧背、过期隔离、换装、近景、切后台、跨页排队、恢复机位、手动重生与清空验证通过',
   )
 } finally {
+  stalledProgress.resolve()
   stale.resolve()
   latest.resolve()
   redraw.resolve()

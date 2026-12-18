@@ -37,8 +37,11 @@ try {
   const timeout = 180_000
   await page.goto(origin)
   await tap('试穿这套')
+  await tap('自然棚拍')
   await page.getByText('本机 AI · 0°', { exact: true }).waitFor({ timeout })
   assert.equal(posts.length, 1)
+  assert.equal(posts[0].postDataJSON().strength, 'natural')
+  assert.equal(posts[0].postDataJSON().framing, 'full')
 
   // 强制重绘排除缓存命中。让用户离开试衣页，并将整个网页真正挂起。
   const submitted = page.waitForRequest(origin + '/api/local-refine')
@@ -46,7 +49,11 @@ try {
   const request = await submitted
   const id = request.headers()['x-dayi-job']
   assert.equal(request.headers()['x-dayi-background'], '1')
-  assert.equal(request.postDataJSON().regenerate, true)
+  assert.match(id, /^[a-f0-9]{32}$/)
+  const body = request.postDataJSON()
+  assert.equal(body.regenerate, true)
+  assert.equal(body.strength, 'natural')
+  assert.equal(body.framing, 'full')
   await tap('返回')
   await tap('衣柜')
   await page.getByText('试穿图正在生成').waitFor()
@@ -59,7 +66,8 @@ try {
     const info = await (await fetch(origin + '/api/local-progress?id=' + id)).json()
     if (info.stage !== 'waiting') stages.add(info.stage)
     else if (stages.size > 0) break
-    await delay(400)
+    // CUDA 的采样阶段可能只持续几十毫秒，独立轮询不能跨过整段推理。
+    await delay(15)
   }
   assert.ok(stages.has('denoising'), '网页挂起时未观察到采样')
   assert.ok(Date.now() - started < timeout, '挂起期间推理未完成')
@@ -69,7 +77,7 @@ try {
   const result = await (await request.response()).json()
   assert.equal(result.cached, false)
   assert.ok(result.seconds > 0)
-  assert.notEqual(result.image, request.postDataJSON().guide)
+  assert.notEqual(result.image, body.guide)
   await tap('返回试衣间')
   await page.waitForFunction(
     (uri) =>

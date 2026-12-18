@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { decode } from 'fast-png'
 import { chromium } from 'playwright-core'
 
@@ -131,6 +132,20 @@ try {
 
   const tap = (name) => page.getByRole('button', { name, exact: true }).first().click()
   const phases = new Map()
+  const cuda = (await (await fetch('http://127.0.0.1:4181/health')).json()).device === 'CUDA'
+  // CUDA 的单步可能短于网页的轮询间隔。测试进程独立采样，不改变页面的请求频率。
+  async function observe(req) {
+    const id = req.headers()['x-dayi-job']
+    const recorded = new Set()
+    phases.set(id, recorded)
+    let done = false
+    void req.response().then(() => { done = true }, () => { done = true })
+    while (!done && !recorded.has('decoding')) {
+      const response = await fetch(origin + '/api/local-progress?id=' + id)
+      if (response.ok) recorded.add((await response.json()).stage)
+      await delay(10)
+    }
+  }
   page.on('response', async (response) => {
     const url = new URL(response.url())
     if (url.pathname !== '/api/local-progress' || !response.ok()) return
@@ -157,7 +172,9 @@ try {
     )
   let requests = 0
   page.on('request', (req) => {
-    if (req.url() === origin + '/api/local-refine') requests++
+    if (req.url() !== origin + '/api/local-refine') return
+    requests++
+    if (cuda) void observe(req).catch((e) => errors.push(e.message))
   })
   const capture = async (
     view,
@@ -227,7 +244,7 @@ try {
     }
     const image = savePng('ai', view, result.image)
     const expected = mode === 'fast' ? (framing === 'upper' ? 384 : 448) : 512
-    assert.equal(image.width, expected * (framing === 'full' ? 2 : 1))
+    assert.equal(image.width, framing === 'full' ? expected * 2 : mode === 'natural' ? 768 : expected)
     if (previous) {
       assert.equal(result.cached, false, '手动重生不能直接返回首张图')
       assert.ok(changed(previous.image, image), '手动重生应改变实际成片像素')

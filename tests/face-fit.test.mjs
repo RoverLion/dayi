@@ -73,6 +73,36 @@ test('倾斜正面照自动扶正，局部纹理保留双眼与唇色，边缘�
   assert.ok(Object.values(fit.shape).every(Number.isFinite))
 })
 
+test('原脸型校准同时收拢女模眼球与眼睑、提起嘴角，保持贴图、身体和男模不变', () => {
+  for (const model of ['女模', '男模']) {
+    const file = model === '女模' ? 'female' : 'male'
+    const parts = JSON.parse(readFileSync('assets/figure/' + file + '.json', 'utf8'))
+    const human = humanMesh(parts, [], proportions(figureProfile({}, model), {}), model)
+    const original = human.parts.map(({ vertices }) => vertices.slice())
+    applyPortrait(human, undefined, model)
+    let eyelids = 0, eyes = 0, corners = 0
+    human.parts.forEach(({ vertices: v }, part) => {
+      const a = original[part]
+      if (part === 4 || model === '男模') return assert.deepEqual(v, a)
+      for (let i = 0; i < v.length; i += stride) {
+        assert.equal(v[i + 9], a[i + 9])
+        assert.equal(v[i + 10], a[i + 10])
+        const x = Math.abs(a[i]), y = a[i + 1]
+        if (y < 0.36) {
+          for (let k = 0; k < 3; k++) assert.equal(v[i + k], a[i + k])
+        }
+        if (Math.abs(y - 0.43) < 0.005 && Math.abs(v[i]) < x - 0.0008) {
+          if (part === 0) eyelids++
+          if (part === 1) eyes++
+        }
+        if (!part && Math.abs(y - 0.39) < 0.005 && x > 0.009 && v[i + 1] > y + 0.001)
+          corners++
+      }
+    })
+    if (model === '女模') assert.ok(eyelids > 10 && eyes > 10 && corners > 3)
+  }
+})
+
 test('倾斜照片的两个嘴角独立控制三维唇线，中央和对侧保持不变', () => {
   const { points, raw } = fixture(0.16)
   const raised = points.map((p, i) =>

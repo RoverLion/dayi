@@ -134,7 +134,7 @@ export function tiedHair(style: HairStyle) {
 }
 
 // 原长发的透明贴图按披肩发片展开。束发使用连续展开的深栗色发丝纹理，以免沿用透明缺口。
-function strandMap() {
+export function strandMap() {
   const width = 1024,
     height = 32,
     data = new Uint8Array(width * height * 4)

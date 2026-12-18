@@ -26,8 +26,12 @@ from PIL import Image, ImageFilter
 
 if __package__:
     from .identity import PortraitGuide, recover_detail
+    from .inference import (CudaFailure, LowVideoMemory, RenderCancelled, cancel_check,
+                            cuda_pipeline, release_cuda)
 else:
     from identity import PortraitGuide, recover_detail
+    from inference import (CudaFailure, LowVideoMemory, RenderCancelled, cancel_check,
+                           cuda_pipeline, release_cuda)
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = "LCM_Dreamshaper_v7-int8-ov"
@@ -51,6 +55,11 @@ def settings(data):
         if data["strength"] == "fast":
             return (384, 576, 2, 0.215) if data["framing"] == "upper" else (448, 672, 2, 0.22)
         return 512, 768, 5, 0.20 if data["strength"] == "faithful" else 0.26
+    # 牛津纺的领尖、胸袋与小纽扣在高重绘强度下容易丢失。
+    if any(item.get("slot") == "上衣" and item.get("asset") == 1 for item in data.get("items", ())):
+        if data["strength"] == "fast":
+            return (384, 576, 2, .24) if data["framing"] == "upper" else (448, 672, 2, .24)
+        return 512, 768, 5, .22 if data["strength"] == "faithful" else .30
     if data["strength"] == "fast":
         return (384, 576, 2, 0.32) if data["framing"] == "upper" else (448, 672, 2, 0.33)
     return 512, 768, 5, 0.30 if data["strength"] == "faithful" else 0.42
@@ -58,7 +67,8 @@ def settings(data):
 
 ITEMS = (
     "ivory chunky cable knit V neck cardigan with four brown buttons over white crewneck tee",
-    "light blue oxford shirt", "burgundy crew neck wool sweater", "fine navy horizontal stripes on white cotton T-shirt, navy crew neck binding, short set-in sleeves, straight narrow stripes, natural cotton drape",
+    "light blue oxford shirt with a pointed collar, chest patch pocket, single row of six buttons",
+    "burgundy crew neck wool sweater", "fine navy horizontal stripes on white cotton T-shirt, navy crew neck binding, short set-in sleeves, straight narrow stripes, natural cotton drape",
     "charcoal straight trousers", "light blue jeans", "brown pleated skirt", "khaki trousers",
     "black leather penny loafers", "white lace-up runners with grey suede toes and dark rubber outsoles",
     "small burgundy trapezoid handbag with a single arched handle and curved flap", "brown leather tote with twin handles",
@@ -104,10 +114,10 @@ def prompt_for(data):
             items.append("plain crew neck T-shirt")
         if not upper and "下装" not in slots:
             items.append("casual shorts")
-    person = f"adult {adult}" if data.get("personal") else f"adult Japanese {adult}"
-    return (f"Professional {frame} studio photo, {view} of an {person}, dark hair, "
-            f"wearing {', '.join(items)}, realistic skin texture, sharp detailed fabric, "
-            "soft light, plain warm grey background, fashion catalogue, 85mm lens")
+    person = f"adult {adult}" if data.get("personal") else f"adult East Asian {adult}"
+    return (f"Professional {frame} fashion photograph, {view} of an {person}, dark hair, "
+            f"wearing {', '.join(items)}, soft window daylight, natural skin tones, "
+            "detailed fabric texture, warm grey studio background, 85mm lens")
 
 
 # studio.ts 在引导帧的透明度通道标注通过深度测试的鞋包，不传单品原图或屏幕坐标。
@@ -145,11 +155,23 @@ def recover_accessories(frame, guide, alpha, items):
     return frame
 
 
+def decode_png(uri, size):
+    if not isinstance(uri, str) or not uri.startswith(PREFIX):
+        raise ValueError()
+    payload = base64.b64decode(uri[len(PREFIX):], validate=True)
+    with Image.open(io.BytesIO(payload), formats=["PNG"]) as img:
+        if img.size != size or img.mode not in ("RGB", "RGBA") or img.is_animated:
+            raise ValueError()
+        return img.copy()
+
+
 def decode_input(data):
     required = {"guide", "yaw", "framing", "model", "items", "strength"}
-    if not isinstance(data, dict) or set(data) - {"tilt", "regenerate", "personal"} != required:
+    if not isinstance(data, dict) or set(data) - {"tilt", "regenerate", "personal", "styled"} != required:
         raise ValueError()
     if type(data.get("personal", False)) is not bool:
+        raise ValueError()
+    if type(data.get("styled", False)) is not bool or (data.get("styled") and data.get("personal")):
         raise ValueError()
     if type(data.get("regenerate", False)) is not bool:
         raise ValueError()
@@ -168,25 +190,35 @@ def decode_input(data):
                 or any(not isinstance(item.get(k, ""), str) or len(item.get(k, "")) > 64
                        for k in ("fabric", "color"))):
             raise ValueError()
-    uri = data["guide"]
-    if not isinstance(uri, str) or not uri.startswith(PREFIX):
+    img = decode_png(data["guide"], (640, 960))
+    if (img.mode == "RGBA" and any(item["slot"] in ACCESSORIES for item in data["items"])
+            and img.getchannel("A").getextrema()[0] < 255):
+        return img
+    return img.convert("RGB")
+
+
+def decode_request(body):
+    """附加镜头只接受本机预设的固定尺寸彩色帧。本人模式始终只读取主画面。"""
+    if not isinstance(body, dict):
         raise ValueError()
-    payload = base64.b64decode(uri[len(PREFIX):], validate=True)
-    with Image.open(io.BytesIO(payload), formats=["PNG"]) as img:
-        if img.size != (640, 960) or img.mode not in ("RGB", "RGBA") or img.is_animated:
+    data = {key: value for key, value in body.items() if key != "headGuide"}
+    image = decode_input(data)
+    if "headGuide" in body:
+        if data.get("personal") or min(data["yaw"], 360 - data["yaw"]) >= 106:
             raise ValueError()
-        if (img.mode == "RGBA" and any(item["slot"] in ACCESSORIES for item in data["items"])
-                and img.getchannel("A").getextrema()[0] < 255):
-            return img.copy()
-        return img.convert("RGB")
+        data["head"] = decode_png(body["headGuide"], (512, 512)).convert("RGB")
+    return data, image
 
 
 def cache_key(data, image):
     # 使用解码后的完整画面，包括体型、衣物纹理和角度。忽略 PNG 压缩及选衣先后顺序。
     params = {k: data[k] for k in ("yaw", "model", "framing", "strength")}
     params["tilt"] = float(data.get("tilt", .035)) or 0.
+    params["styled"] = data.get("styled", False)
     params["items"] = sorted(data["items"], key=lambda item: json.dumps(item, sort_keys=True))
     digest = hashlib.sha256(image.tobytes())
+    if "head" in data:
+        digest.update(data["head"].tobytes())
     digest.update(json.dumps(params, sort_keys=True).encode())
     return digest.digest()
 
@@ -199,12 +231,31 @@ class Studio:
     def __init__(self):
         self.lock = threading.Lock()
         self.status = "starting"
+        self.device = "CPU"
+        self._retry_cuda_at = None
         self.pipe = None
         self.identity = None
         self.active = None
         self.recent = OrderedDict()
-        self.busy = False
+        self._started_at = None
         self.generation = 0
+
+    @property
+    def busy(self):
+        return self._started_at is not None
+
+    def health(self):
+        # 只读内存快照，不查询推理设备，也不返回任务编号、输入或缓存内容。
+        with self.lock:
+            identity = self.identity
+            portrait = identity is not None and identity.restorer.model is not None
+            stage, elapsed = "idle", 0
+            if self.busy:
+                stage = self.active[1]["stage"] if self.active else "waiting"
+                elapsed = round(time.monotonic() - self._started_at, 1)
+            return dict(status=self.status, model=MODEL, device=self.device,
+                        portrait="GFPGAN v1.4" if portrait else None,
+                        busy=self.busy, stage=stage, elapsedSeconds=elapsed)
 
     def progress(self, job):
         # 单任务串行推理，原子替换快照，查询不等待推理锁。
@@ -235,7 +286,7 @@ class Studio:
             if not self.busy and self.identity is not None:
                 self.identity.views.clear()
 
-    def refine(self, data, image, cancelled, job, generation):
+    def refine(self, data, image, cancelled, job, generation, *, cache_only=False):
         # 本人脸模只在页面内复用。服务端不保留含个人形象的成图或参考。
         key = None if data.get("personal") else cache_key(data, image)
         with self.lock:
@@ -245,9 +296,10 @@ class Studio:
                 cached = self._lookup(key)
                 if cached:
                     return dict(image=cached, seconds=0, cached=True)
-            if self.busy:
+            # 排队中的新任务只查缓存，不能趁前一张刚完成时抢在队首之前进入推理。
+            if cache_only or self.busy:
                 raise Busy()
-            self.busy = True
+            started = self._started_at = time.monotonic()
 
         def obsolete():
             return generation != self.generation or cancelled()
@@ -255,8 +307,13 @@ class Studio:
         try:
             if obsolete():
                 return None
-            started = time.monotonic()
-            result = self.render(data, image, obsolete, job)
+            token = cancel_check.set(obsolete)
+            try:
+                result = self.render(data, image, obsolete, job)
+            except RenderCancelled:
+                return None
+            finally:
+                cancel_check.reset(token)
             if not result or obsolete():
                 return None
             with self.lock:
@@ -269,27 +326,91 @@ class Studio:
         finally:
             with self.lock:
                 self.active = None
-                self.busy = False
+                self._started_at = None
                 if generation != self.generation and self.identity is not None:
                     self.identity.views.clear()
 
-    def prepare(self, model_path):
+    def _use_cpu(self):
+        self.device = "CPU"
+        # 任务内切换设备时仍可查缓存和排队，不能让代理把临时繁忙当作服务离线。
+        if not self.busy:
+            self.status = "starting"
         try:
-            self.pipe = genai.Image2ImagePipeline(
-                str(model_path), "CPU", INFERENCE_NUM_THREADS=8, NUM_STREAMS=1
+            pipe = genai.Image2ImagePipeline(
+                str(self.model_path), "CPU", INFERENCE_NUM_THREADS=8, NUM_STREAMS=1
             )
-            self.identity = PortraitGuide(model_path)
-            self.status = "ready"
-            print(f"{MODEL} CPU ready", flush=True)
+            identity = PortraitGuide(self.model_path)
         except Exception:
             self.status = "failed"
+            raise
+        self.pipe, self.identity = pipe, identity
+        self.status = "ready"
+
+    def _try_cuda(self):
+        self._retry_cuda_at = None
+        try:
+            pipe = cuda_pipeline(self.model_path)
+            if pipe is None:
+                return False
+            self.identity = PortraitGuide(self.model_path, pipe.encode, size=576)
+            self.pipe = pipe
+            self.device = "CUDA"
+            self.status = "ready"
+            return True
+        except LowVideoMemory:
+            # 不持续轮询显卡。冷却后只在下一次未命中缓存的任务开始时检查。
+            self._retry_cuda_at = time.monotonic() + 60
+            return False
+        except Exception:
+            print("CUDA 初始化失败，改用 CPU", flush=True)
             traceback.print_exc()
+        pipe = None
+        release_cuda()
+        return False
+
+    def prepare(self, model_path):
+        self.model_path = model_path
+        if not self._try_cuda():
+            if self._retry_cuda_at is not None:
+                print("显存紧张，先使用 CPU，稍后有新任务时重新检查", flush=True)
+            try:
+                self._use_cpu()
+            except Exception:
+                traceback.print_exc()
+                return
+        print(f"{MODEL} {self.device} ready", flush=True)
 
     def render(self, data, image, cancelled, job=None):
+        if self._retry_cuda_at is not None and time.monotonic() >= self._retry_cuda_at:
+            if self._try_cuda():
+                print("可用显存已恢复，切换到 CUDA", flush=True)
+            if cancelled():
+                return None
+        try:
+            if self.device == "CUDA" and not self.pipe.has_capacity():
+                raise LowVideoMemory()
+            return self._render(data, image, cancelled, job)
+        except LowVideoMemory:
+            self._retry_cuda_at = time.monotonic() + 60
+            print("显存紧张，本次切换到 CPU", flush=True)
+        except CudaFailure as error:
+            if cancelled():
+                return None
+            print("CUDA 推理失败，改用 CPU", type(error.__cause__).__name__, flush=True)
+        # 串行推理期间释放模型和旧头像。只重试一次，保留原有的成片缓存和取消信号。
+        self.pipe = self.identity = None
+        release_cuda()
+        self._use_cpu()
+        if cancelled():
+            return None
+        return self._render(data, image, cancelled, job)
+
+    def _render(self, data, image, cancelled, job):
         width, height, steps, strength = settings(data)
 
         def publish(stage, count, total):
-            self.active = (job, dict(stage=stage, step=count, total=total))
+            with self.lock:
+                self.active = (job, dict(stage=stage, step=count, total=total))
 
         alpha = image.getchannel("A") if image.mode == "RGBA" else None
         if alpha is not None:
@@ -319,7 +440,7 @@ class Studio:
             strength=strength, num_inference_steps=steps, guidance_scale=8.0, rng_seed=seed,
             callback=sample,
         )
-        if cancelled():
+        if out is None or cancelled():
             return None
         publish("finishing", steps, steps)
         dest = io.BytesIO()
@@ -362,9 +483,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, self.server.studio.progress(match[1]))
         if not self.local() or self.path != "/health":
             return self.reply(404, {})
-        self.reply(200, {"status": self.server.studio.status, "model": MODEL, "device": "CPU",
-                                 "portrait": "GFPGAN v1.4" if self.server.studio.identity is not None
-                                 and self.server.studio.identity.restorer.model is not None else None})
+        self.reply(200, self.server.studio.health())
 
     def cancelled(self):
         # 代理只发一次请求，读完请求体后有可读信号表示连接已关闭或请求异常。
@@ -395,11 +514,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "invalid"})
                 studio.clear()
                 return self.reply(200, {"cleared": True})
-            image = decode_input(data)
+            data, image = decode_request(data)
         except (ValueError, TypeError, RecursionError, OSError, Image.DecompressionBombError):
             return self.reply(400, {"error": "invalid"})
         try:
-            result = studio.refine(data, image, self.cancelled, job, generation)
+            cache_only = self.headers.get("X-Dayi-Cache-Only") == "1"
+            result = studio.refine(data, image, self.cancelled, job, generation, cache_only=cache_only)
             if result:
                 self.reply(200, result)
             elif not self.cancelled():

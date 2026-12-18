@@ -1,4 +1,5 @@
 import type { ExpoWebGLRenderingContext as GL } from 'expo-gl'
+import type { GuideTarget } from './angles'
 import { knitRelief, woolCloud, combineClouds } from './nap'
 import { fabricLight, fabricMode } from './textile'
 import { portraitLight } from './portrait'
@@ -417,7 +418,7 @@ export function studio(gl: GL) {
       shape: Figure,
       settled: boolean,
       weave?: Raster,
-      guide = false,
+      guide: GuideTarget | false = false,
       sampleIndex = 0,
     ) {
       gl.useProgram(program)
@@ -439,8 +440,8 @@ export function studio(gl: GL) {
       carrying = bag
       withCoat = coat
       withSkirt = skirt
-      const w = guide ? 640 : gl.drawingBufferWidth,
-        h = guide ? 960 : gl.drawingBufferHeight
+      const w = guide === 'head' ? 512 : guide ? 640 : gl.drawingBufferWidth,
+        h = guide === 'head' ? 512 : guide ? 960 : gl.drawingBufferHeight
       const s = Math.min(h * 0.88, w * 1.47) * zoom
       if (!w || !h) return
       const samples = sampling(w, h)

@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { on } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { decode, encode } from 'fast-png'
@@ -33,8 +34,14 @@ function checkGuide(guide, yaw) {
   // 640×960 的 RGBA 引导帧在压缩率很低时，编码后约占 328 万字符。
   if (!validPhoto(guide, 3_500_000) || !guide.startsWith('data:image/png;base64,'))
     throw Error('需要本地 PNG 视角图')
-  const bytes = Buffer.from(guide.split(',')[1], 'base64')
-  if (bytes.length < 33) throw Error('视角图不完整')
+  const encoded = guide.split(',')[1]
+  const bytes = Buffer.from(encoded, 'base64')
+  if (
+    bytes.length < 33 ||
+    bytes.toString('base64') !== encoded ||
+    bytes.toString('ascii', bytes.length - 8, bytes.length - 4) !== 'IEND'
+  )
+    throw Error('视角图不完整')
   const width = bytes.readUInt32BE(16)
   const height = bytes.readUInt32BE(20)
   if (width < 384 || height < width || height > 1024) throw Error('视角图尺寸异常')
@@ -131,6 +138,7 @@ function localInput(body) {
   if (
     !onlyKeys(body, [
       'guide',
+      'headGuide',
       'yaw',
       'tilt',
       'model',
@@ -139,12 +147,16 @@ function localInput(body) {
       'strength',
       'regenerate',
       'personal',
+      'styled',
     ])
   )
     throw Error('仅接受三维引导图与必要的穿搭信息')
-  const { guide, yaw, tilt, model, items, framing, strength, regenerate, personal } = body
+  const { guide, headGuide, yaw, tilt, model, items, framing, strength, regenerate, personal, styled } =
+    body
   if (
     (personal !== undefined && typeof personal !== 'boolean') ||
+    (styled !== undefined && typeof styled !== 'boolean') ||
+    (personal && (styled || headGuide !== undefined)) ||
     (regenerate !== undefined && typeof regenerate !== 'boolean') ||
     (tilt !== undefined && (!Number.isFinite(tilt) || Math.abs(tilt) > 0.36)) ||
     !['女模', '男模'].includes(model) ||
@@ -169,19 +181,28 @@ function localInput(body) {
   })
   const { width, height } = checkGuide(guide, yaw)
   if (width !== 640 || height !== 960) throw Error('需要 640×960 的视角图')
-  return { guide, yaw, tilt, model, items: garments, framing, strength, regenerate, personal }
+  if (headGuide !== undefined) {
+    if (Math.min(yaw, 360 - yaw) >= 106) throw Error('背面无需头部近景')
+    const head = checkGuide(headGuide, yaw)
+    if (head.width !== 512 || head.height !== 512) throw Error('需要 512×512 的头部近景')
+  }
+  return {
+    guide, headGuide, yaw, tilt, model, items: garments, framing, strength, regenerate, personal, styled,
+  }
 }
 
 class BodyTooLarge extends Error {}
 
-async function readJson(stream, maxBytes) {
+async function readJson(stream, maxBytes, signal) {
   const chunks = []
   let count = 0
-  for await (const chunk of stream) {
+  // 中止等待时不直接销毁浏览器套接字，以便把超时或撤销状态返回给调用方。
+  for await (const [chunk] of on(stream, 'data', { signal, close: ['end', 'close'] })) {
     count += chunk.length
     if (count > maxBytes) throw new BodyTooLarge('请求或响应过大')
     chunks.push(chunk)
   }
+  if (!stream.readableEnded) throw Error('请求或响应不完整')
   return JSON.parse(Buffer.concat(chunks).toString())
 }
 
@@ -189,7 +210,7 @@ const jobId = /^[0-9a-f]{32}$/
 const stages = ['waiting', 'identity', 'encoding', 'denoising', 'decoding', 'finishing']
 
 // 固定直连本机服务，不使用环境代理、不跟随重定向、不转发 Cookie 或浏览器凭据。
-function localRequest(signal, path, input, job) {
+function localRequest(signal, path, input, job, cacheOnly = false) {
   const body = input ? JSON.stringify(input) : undefined
   const options = {
     hostname: '127.0.0.1',
@@ -200,6 +221,7 @@ function localRequest(signal, path, input, job) {
       'X-Dayi-Local': '1',
       'Content-Type': 'application/json',
       ...(job ? { 'X-Dayi-Job': job } : {}),
+      ...(cacheOnly ? { 'X-Dayi-Cache-Only': '1' } : {}),
     },
     agent: false,
     signal,
@@ -209,7 +231,7 @@ function localRequest(signal, path, input, job) {
       try {
         const status = response.statusCode
         if (status >= 300 && status < 400) throw Error('拒绝重定向')
-        const data = await readJson(response, input ? 8_000_000 : 4096)
+        const data = await readJson(response, input ? 8_000_000 : 4096, signal)
         resolve({ status, data })
       } catch (error) {
         response.destroy()
@@ -222,33 +244,61 @@ function localRequest(signal, path, input, job) {
 }
 
 // 每个请求带一张完整引导图。限制驻留数，也给同源进度查询和清空请求留出连接。
-const backgroundJobs = new Set()
-const waiting = new Map()
+const backgroundJobs = new Map()
 const maxBackground = 4
 let generation = new AbortController()
+let supportsCacheOnly = false
+const busy = ({ status, data }) => status === 429 && data?.error === 'busy'
+
+// 旧服务会忽略新请求头，尚未确认支持时直接排队。本人模式与强制重绘不读成图缓存。
+function cacheProbe(signal, input, job) {
+  if (!supportsCacheOnly || input.personal || input.regenerate)
+    return { status: 429, data: { error: 'busy' } }
+  return localRequest(signal, '/refine', input, job, true)
+}
 
 async function backgroundRefine(signal, input, job) {
   signal.throwIfAborted()
   if (backgroundJobs.has(job)) return { status: 409, data: { error: 'duplicate' } }
   if (backgroundJobs.size >= maxBackground) return { status: 429, data: { error: 'queue_full' } }
-  backgroundJobs.add(job)
+  // 先占据队列位置。即使查缓存的响应乱序，后续任务也不能抢到空闲的推理设备。
+  const entry = { queued: backgroundJobs.size > 0 }
+  backgroundJobs.set(job, entry)
   try {
-    // 首次直连让 Python 即使忙碌也能返回缓存。未命中后按进入队列的次序重试，
-    // 只有队首向推理服务重发图片，排队和推理共用浏览器本次请求的取消信号与时限。
+    if (entry.queued) {
+      const probe = await cacheProbe(signal, input, job)
+      signal.throwIfAborted()
+      if (!busy(probe)) return probe
+      // 等待缓存响应时，前面的任务可能已经结束。
+      if (backgroundJobs.keys().next().value !== job) {
+        await new Promise((wake) => {
+          entry.wake = wake
+          signal.addEventListener('abort', wake, { once: true })
+        })
+        signal.removeEventListener('abort', entry.wake)
+      }
+    }
+    let retryMs = 160
     while (true) {
+      signal.throwIfAborted()
+      entry.queued = false
       const response = await localRequest(signal, '/refine', input, job)
       signal.throwIfAborted()
-      if (response.status !== 429 || response.data?.error !== 'busy') return response
-      waiting.set(job, true)
-      do {
-        await delay(1200, undefined, { signal })
-        // 已知本代理尚有请求在推理时，省去反复传输和解码整张引导图。
-      } while (waiting.size < backgroundJobs.size || waiting.keys().next().value !== job)
-      waiting.set(job, false)
+      if (!busy(response)) return response
+      // 已取消的推理可能仍在收尾，或另一预览进程占用设备。只有队首检查，忙时不重传图片。
+      entry.queued = true
+      while (true) {
+        await delay(retryMs, undefined, { signal })
+        retryMs = Math.min(1200, retryMs * 2)
+        if (!supportsCacheOnly) break
+        const health = await localRequest(signal, '/health')
+        if (health.status !== 200 || health.data?.busy !== true) break
+      }
     }
   } finally {
-    waiting.delete(job)
+    const first = backgroundJobs.keys().next().value === job
     backgroundJobs.delete(job)
+    if (first) backgroundJobs.values().next().value?.wake?.()
   }
 }
 
@@ -297,23 +347,31 @@ export async function route(req, res, url, port) {
   res.once('close', () => closed.abort())
   if (health) {
     let localState = 'unavailable'
+    let diagnostics
     if (enabled) {
       try {
         const { status, data } = await localRequest(signal, '/health')
         if (status === 200 && ['ready', 'starting'].includes(data.status)) localState = data.status
+        supportsCacheOnly = status === 200 && typeof data?.busy === 'boolean'
+        if (supportsCacheOnly) {
+          const queued = [...backgroundJobs.values()].filter((entry) => entry.queued).length
+          diagnostics = { busy: data.busy, queued }
+        }
       } catch {
         // 推理未启动时，网页仍可直接使用三维试穿。
+        supportsCacheOnly = false
       }
     }
-    return reply(200, { tryOn: false, localAI: localState === 'ready', localState })
+    return reply(200, { tryOn: false, localAI: localState === 'ready', localState, ...diagnostics })
   }
   if (!enabled && !clear) return reply(503, { error: 'unavailable' })
-  if (progress && waiting.get(id))
+  if (progress && backgroundJobs.get(id)?.queued)
     return reply(200, { stage: 'waiting', step: 0, total: 0, queued: true })
   let input
   if (post) {
     try {
-      const body = await readJson(req, clear ? 128 : 3_600_000)
+      const body = await readJson(req, clear ? 128 : 3_600_000, signal)
+      signal.throwIfAborted()
       if (clear && (url.search || !onlyKeys(body, []))) return reply(400, { error: 'invalid' })
       if (clear) {
         generation.abort()
@@ -323,6 +381,8 @@ export async function route(req, res, url, port) {
       if (clear && !enabled) return reply(200, { cleared: false, disabled: true })
       input = clear ? {} : localInput(body)
     } catch (error) {
+      if (timeout.aborted) return reply(504, { error: 'timeout' })
+      if (epoch?.aborted) return reply(409, { error: 'cancelled' })
       return reply(error instanceof BodyTooLarge ? 413 : 400, { error: 'invalid' })
     }
   }
@@ -330,7 +390,9 @@ export async function route(req, res, url, port) {
     const path = progress ? '/progress?id=' + id : clear ? '/cache/clear' : '/refine'
     const { status, data } = background
       ? await backgroundRefine(signal, input, job)
-      : await localRequest(signal, path, input, job)
+      : refine && backgroundJobs.size
+        ? await cacheProbe(signal, input, job)
+        : await localRequest(signal, path, input, job)
     if (typeof data.error === 'string') return reply(status, { error: data.error })
     if (clear) {
       if (status !== 200 || data.cleared !== true) return reply(502, { error: 'failed' })

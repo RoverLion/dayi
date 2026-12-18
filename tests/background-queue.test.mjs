@@ -21,6 +21,8 @@ const input = {
 const job = 'a'.repeat(32)
 const busy = [429, { error: 'busy' }]
 const success = [200, { image: guide, seconds: 1 }]
+const ordinary = { ...input, regenerate: false }
+const cached = [200, { image: guide, seconds: 0, cached: true }]
 const waiting = [200, { stage: 'waiting', step: 0, total: 0, queued: true }]
 const json = (value) => Buffer.from(JSON.stringify(value))
 
@@ -31,13 +33,16 @@ function setup(t) {
   t.after(() => {
     process.env = env
   })
-  const local = { response: busy, calls: [] }
+  const local = { response: busy, health: { status: 'ready' }, probe: busy, calls: [] }
   t.mock.method(http, 'request', (options, reply) => {
     const request = new EventEmitter()
     request.end = (body) => {
       local.calls.push({ ...options, body })
-      const [statusCode, data] =
-        options.path === '/cache/clear' ? [200, { cleared: true }] : local.response
+      let result = local.response
+      if (options.path === '/cache/clear') result = [200, { cleared: true }]
+      if (options.path === '/health') result = [200, local.health]
+      if (options.headers['X-Dayi-Cache-Only'] === '1') result = local.probe
+      const [statusCode, data] = result
       const response = data instanceof PassThrough ? data : Readable.from([json(data)])
       reply(Object.assign(response, { statusCode }))
     }
@@ -58,7 +63,9 @@ function setup(t) {
     api('/api/local-refine', body, { 'x-dayi-job': id, 'x-dayi-background': '1' }, res)
   const progress = (id = job) => api('/api/local-progress?id=' + id)
   const clear = (body = {}) => api('/api/local-cache/clear', body)
-  return { local, api, submit, progress, clear }
+  const health = async () => (await api('/api/capabilities'))[1]
+  const sent = () => local.calls.filter((call) => call.path === '/refine')
+  return { local, api, submit, progress, clear, health, sent }
 }
 
 test('后台任务只提交一次，忙时由代理按原编号、画面和时限继续重试', { timeout: 6000 }, async (t) => {
@@ -93,31 +100,109 @@ test('未开启后台、缺少任务号及其他限流原因不排队', async (t
   assert.equal(local.calls.length, 2)
 })
 
-test('已有推理时不反复上传引导图，空闲后按排队顺序继续', { timeout: 8000 }, async (t) => {
-  const { local, submit, progress } = setup(t)
+test('新任务只探测一次缓存，已有推理结束后按入队顺序接续', { timeout: 5000 }, async (t) => {
+  const { local, submit, progress, health, sent } = setup(t)
+  local.health = { status: 'ready', busy: true, elapsedSeconds: 12, private: '不公开' }
+  const state = { tryOn: false, localAI: true, localState: 'ready', busy: true, queued: 0 }
+  assert.deepEqual(await health(), state)
   const stream = new PassThrough()
   local.response = [200, stream]
   const first = submit()
   await flush()
-  local.response = busy
+  local.response = success
   const b = 'b'.repeat(32)
   const c = 'c'.repeat(32)
-  const second = submit(b)
+  const second = submit(b, undefined, ordinary)
   await flush()
-  const third = submit(c)
+  const third = submit(c, undefined, ordinary)
   await flush()
-  local.response = success
-  await delay(1350)
+  assert.deepEqual(await health(), { ...state, queued: 2 })
+  local.probe = cached
+  assert.deepEqual(await submit('d'.repeat(32), undefined, ordinary), cached)
+  await delay(250)
   assert.deepEqual(await progress(b), waiting)
   assert.deepEqual(await progress(c), waiting)
-  assert.equal(local.calls.length, 3)
+  assert.deepEqual(sent().map((call) => call.headers['X-Dayi-Cache-Only']), [undefined, '1', '1', '1'])
   stream.end(json(success[1]))
   for (const response of await Promise.all([first, second, third]))
     assert.deepEqual(response, success)
   assert.deepEqual(
-    local.calls.map((call) => call.headers['X-Dayi-Job']),
-    [job, b, c, b, c],
+    sent().map((call) => call.headers['X-Dayi-Job']),
+    [job, b, c, 'd'.repeat(32), b, c],
   )
+  local.health.busy = false
+  assert.deepEqual(await health(), { ...state, busy: false })
+})
+
+test('旧服务不支持缓存探测，等待者不会被后来请求抢占', { timeout: 5000 }, async (t) => {
+  const { local, submit, api, progress, health, sent } = setup(t)
+  local.health.busy = 'false'
+  assert.deepEqual(await health(), { tryOn: false, localAI: true, localState: 'ready' })
+  const first = submit()
+  await flush()
+  assert.deepEqual(await progress(), waiting)
+  local.response = success
+  const second = submit('b'.repeat(32), undefined, ordinary)
+  await flush()
+  assert.deepEqual(await api('/api/local-refine', ordinary), busy)
+  assert.equal(sent().length, 1)
+  assert.deepEqual(await Promise.all([first, second]), [success, success])
+  assert.deepEqual(sent().map((call) => call.headers['X-Dayi-Job'][0]), ['a', 'a', 'b'])
+})
+
+test('外部推理忙碌时只有队首查健康状态，取消后立即释放给下一项', { timeout: 5000 }, async (t) => {
+  const { local, submit, health, sent } = setup(t)
+  local.health.busy = true
+  await health()
+  const browser = new EventEmitter()
+  const first = submit(job, browser)
+  await flush()
+  const second = submit('b'.repeat(32))
+  const third = submit('c'.repeat(32), undefined, { ...ordinary, personal: true })
+  await flush()
+  assert.equal((await health()).queued, 3)
+  local.response = success
+  await delay(250)
+  assert.equal(sent().length, 1)
+  assert.equal(local.calls.at(-1).path, '/health')
+  local.health.busy = false
+  browser.destroyed = true
+  browser.emit('close')
+  await first
+  await flush()
+  assert.equal(sent()[1].headers['X-Dayi-Job'][0], 'b')
+  assert.deepEqual(await Promise.all([second, third]), [success, success])
+  assert.equal((await health()).queued, 0)
+})
+
+test('缓存响应乱序、非队首取消都不会改变剩余顺序', { timeout: 5000 }, async (t) => {
+  const { local, submit, health, sent } = setup(t)
+  local.health.busy = true
+  await health()
+  const active = new PassThrough()
+  const probe = new PassThrough()
+  local.response = [200, active]
+  local.probe = [429, probe]
+  const first = submit()
+  await flush()
+  const second = submit('b'.repeat(32), undefined, ordinary)
+  await flush()
+  local.probe = busy
+  const browser = new EventEmitter()
+  const cancelled = submit('c'.repeat(32), browser)
+  const third = submit('d'.repeat(32), undefined, ordinary)
+  await flush()
+  browser.destroyed = true
+  browser.emit('close')
+  await cancelled
+  active.end(json(success[1]))
+  await first
+  await flush()
+  assert.equal(sent().length, 3)
+  local.response = success
+  probe.end(json(busy[1]))
+  assert.deepEqual(await Promise.all([second, third]), [success, success])
+  assert.deepEqual(sent().map((call) => call.headers['X-Dayi-Job'][0]), ['a', 'b', 'd', 'b', 'd'])
 })
 
 test(
@@ -131,7 +216,7 @@ test(
     await flush()
     assert.deepEqual(await submit(job), [409, { error: 'duplicate' }])
     assert.deepEqual(await submit('e'.repeat(32)), [429, { error: 'queue_full' }])
-    assert.equal(local.calls.length, 4)
+    assert.equal(local.calls.length, 1)
     browser.destroyed = true
     browser.emit('close')
     await cancelled
@@ -146,7 +231,7 @@ test(
     uploading.end(json(input))
     for (const response of await Promise.all(pending))
       assert.deepEqual(response, [409, { error: 'cancelled' }])
-    assert.equal(local.calls.filter((call) => call.path === '/refine').length, 5)
+    assert.equal(local.calls.filter((call) => call.path === '/refine').length, 2)
     local.response = success
     assert.deepEqual(await submit(), success)
   },
@@ -161,6 +246,23 @@ test('排队阶段同样受 300 秒总时限约束，超时后释放任务编号
   assert.deepEqual(timer.mock.calls[0].arguments, [300_000])
   timeout.abort()
   assert.deepEqual(await pending, [504, { error: 'timeout' }])
+  timer.mock.restore()
+  local.response = success
+  assert.deepEqual(await submit(), success)
+})
+
+test('上传期间超时无需等请求体结束，不联系推理服务或占用名额', { timeout: 2000 }, async (t) => {
+  const { submit, local } = setup(t)
+  const timeout = new AbortController()
+  const timer = t.mock.method(AbortSignal, 'timeout', () => timeout.signal)
+  const stream = new PassThrough()
+  const pending = submit(job, undefined, stream)
+  stream.write('{')
+  await flush()
+  timeout.abort()
+  assert.deepEqual(await pending, [504, { error: 'timeout' }])
+  stream.end('}')
+  assert.equal(local.calls.length, 0)
   timer.mock.restore()
   local.response = success
   assert.deepEqual(await submit(), success)

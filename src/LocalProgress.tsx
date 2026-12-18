@@ -12,38 +12,49 @@ type Progress = {
 
 export function LocalProgress({ job, inline = false }: { job: LocalJob; inline?: boolean }) {
   const [seconds, setSeconds] = useState(() => Math.floor((Date.now() - job.started) / 1000))
-  const [info, setInfo] = useState<Progress>()
+  const [info, setInfo] = useState<Progress | null>()
   useEffect(() => {
     if (Platform.OS !== 'web') return
     let poll: AbortController | undefined
     let timer: ReturnType<typeof setTimeout>
+    let deadline: ReturnType<typeof setTimeout>
     let clock: ReturnType<typeof setInterval>
     const tick = () => setSeconds(Math.floor((Date.now() - job.started) / 1000))
-    async function check(signal: AbortSignal) {
+    async function check() {
+      const request = new AbortController()
+      poll = request
+      // 单次查询超时只中断这个 GET，原成图请求仍可完成。
+      deadline = setTimeout(() => request.abort(), 3000)
       try {
-        const reply = await fetch('/api/local-progress?id=' + job.id, { signal })
-        if (reply.ok) {
-          const state: Progress = await reply.json()
-          if (!signal.aborted && (state.stage !== 'waiting' || state.queued)) setInfo(state)
-        }
+        const reply = await fetch('/api/local-progress?id=' + job.id, { signal: request.signal })
+        if (!reply.ok) throw Error('进度暂不可用')
+        const state: Progress = await reply.json()
+        // 普通 waiting 表示服务没有确认排队，必须覆盖上一次的 queued 标记。
+        if (poll === request) setInfo(state)
       } catch {
-        // 进度查询失败时继续等原请求，不重新提交。
+        if (poll === request) setInfo(null)
+      } finally {
+        if (poll === request) {
+          clearTimeout(deadline)
+          timer = setTimeout(check, 550)
+        }
       }
-      if (!signal.aborted) timer = setTimeout(() => check(signal), 550)
     }
     function stop() {
       poll?.abort()
+      poll = undefined
+      clearTimeout(deadline)
       clearTimeout(timer)
       clearInterval(clock)
     }
     function resume() {
       stop()
+      setInfo(undefined)
       if (document.hidden) return
       tick()
       clock = setInterval(tick, 1000)
       if (job.queued) return
-      poll = new AbortController()
-      void check(poll.signal)
+      void check()
     }
     resume()
     document.addEventListener('visibilitychange', resume)
@@ -65,7 +76,7 @@ export function LocalProgress({ job, inline = false }: { job: LocalJob; inline?:
               ? '还原细节'
               : info?.stage === 'finishing'
                 ? '正在出图'
-                : '准备中'
+                : info === null ? '进度暂不可用' : '准备中'
   // 只计算完成的采样步和解码阶段。尚无回调时使用原生不确定进度。
   const known = !job.queued && info && info.step > 0
   return (

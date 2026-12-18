@@ -12,7 +12,7 @@ type Task = {
   room: string
   job: LocalJob
   background: boolean
-  phase: 'running' | 'done' | 'failed' | 'offline'
+  phase: 'running' | 'done' | 'failed' | 'offline' | 'cancelled' | 'timeout' | 'busy'
   cached?: boolean
 }
 
@@ -21,6 +21,7 @@ const listeners = new Set<() => void>()
 let task: Task | undefined
 let controller: AbortController | undefined
 let expiry: ReturnType<typeof setTimeout> | undefined
+let deadline: ReturnType<typeof setTimeout> | undefined
 
 export function subscribeStudio(listener: () => void) {
   listeners.add(listener)
@@ -39,10 +40,19 @@ function publish(next?: Task) {
 }
 
 export function cancelStudio() {
+  clearTimeout(deadline)
   controller?.abort()
   controller = undefined
   clearTimeout(expiry)
   if (task) publish()
+}
+
+// 原机位显示取消或超时提示，直到用户主动重试或换装。直接移除任务会触发自动生成。
+export function stopStudio(id: string, reason: 'cancelled' | 'timeout' = 'cancelled') {
+  if (!controller || task?.phase !== 'running' || task.job.id !== id) return
+  const active = controller
+  finish(active.signal, reason)
+  active.abort()
 }
 
 export function resetStudio() {
@@ -98,6 +108,8 @@ export function startStudio(
   const job = { id, started: Date.now(), queued: false }
   const ac = new AbortController()
   controller = ac
+  // 从第一次提交开始计时，覆盖排队、请求体传输、读取结果和图片解码。
+  deadline = setTimeout(() => stopStudio(id, 'timeout'), 300_000)
   publish({ key, room, job, background: false, phase: 'running' })
   // 先从仍有效的 WebGL 上下文读取一次。排队和推理只传递序列化的引导图。
   try {
@@ -109,6 +121,7 @@ export function startStudio(
 
 function finish(signal: AbortSignal, phase: Task['phase'], cached = false) {
   if (signal.aborted || !task) return
+  clearTimeout(deadline)
   controller = undefined
   // 离开时的提示和缓存同寿命。正在查看的页面不能因为定时过期而自动重渲。
   if (task.background) expiry = setTimeout(cancelStudio, studioPhotoLifetime)
@@ -136,13 +149,18 @@ async function render(
       })
       if (signal.aborted || !task) return
       // 兼容尚未升级的本机服务及队列已满的情况。
-      if (response.status === 429 && attempt < 45) {
+      if (response.status === 429) {
+        const { error } = await response.json()
+        if (signal.aborted || !task) return
+        if (error !== 'busy' && error !== 'queue_full') return finish(signal, 'failed')
+        if (attempt >= 45) return finish(signal, 'busy')
         publish({ ...task, job: { ...job, queued: true } })
         await pause(signal)
         if (signal.aborted || !task) return
         publish({ ...task, job })
         continue
       }
+      if (response.status === 504) return finish(signal, 'timeout')
       if (response.status === 503) return finish(signal, 'offline')
       const out = await response.json()
       if (

@@ -17,9 +17,10 @@
     "preview": "node service/preview.mjs",
     "local:setup": "uv venv --python 3.12 --allow-existing .local-ai/venv && uv pip install --python .local-ai/venv/Scripts/python.exe -r service/requirements-local.txt && node service/download-model.mjs && node service/download-face.mjs",
     "local:portrait": "node service/download-model.mjs --portrait",
+    "local:cuda": ".local-ai\\venv\\Scripts\\python.exe service/setup_cuda.py",
     "local:face": "node service/download-face.mjs",
     "local:ai": ".local-ai\\venv\\Scripts\\python.exe -u service/local_ai.py",
-    "test:local": ".local-ai\\venv\\Scripts\\python.exe -m unittest discover -s tests -p local_ai_test.py && node tests/local-preview.mjs"
+    "test:local": ".local-ai\\venv\\Scripts\\python.exe -m unittest discover -s tests -p \"*_test.py\" && node tests/local-preview.mjs"
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.19",

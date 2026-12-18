@@ -11,6 +11,8 @@ const height = 960
 const data = new Uint8Array(width * height * 4).fill(224)
 const guide =
   'data:image/png;base64,' + Buffer.from(encode({ width, height, data })).toString('base64')
+const headBytes = Buffer.from(encode({ width: 512, height: 512, data: data.slice(0, 512 * 512 * 4) }))
+const headGuide = 'data:image/png;base64,' + headBytes.toString('base64')
 const input = {
   guide,
   yaw: 90,
@@ -184,6 +186,46 @@ test('手动重生和本人脸模只透传布尔开关，普通请求不增加�
     assert.equal((await post({ ...input, personal: regenerate })).status, 400)
   }
   assert.equal(calls.length, 5)
+})
+
+test('头部近景与预设可选，正面、斜面和两侧都透传，旧版和背面不要求近景', async (t) => {
+  const { post, calls } = await setup(t)
+  for (const body of [
+    { ...input, yaw: 0, headGuide },
+    { ...input, yaw: 105, model: '男模', styled: true, headGuide },
+    { ...input, yaw: 255, framing: 'upper', personal: false, styled: false, headGuide },
+    { ...input, yaw: 180, styled: true },
+    { ...input, yaw: 90 },
+  ]) {
+    assert.equal((await post(body)).status, 200)
+    assert.deepEqual(calls.at(-1).body, body)
+  }
+})
+
+test('拒绝本人模式与预设或近景混用，拒绝背面近景和损坏的 PNG', async (t) => {
+  const { post, forward } = await setup(t)
+  const damaged = Buffer.from(headBytes)
+  damaged[32] ^= 1 // IHDR CRC
+  const gray = encode({ width: 512, height: 512, channels: 1, data: data.slice(0, 512 * 512) })
+  for (const invalid of [
+    { personal: true, headGuide },
+    { personal: true, styled: true },
+    { styled: 'true' },
+    { styled: null },
+    { styled: 1 },
+    { headGuide, yaw: 106 },
+    { headGuide, yaw: 254 },
+    { headGuide: guide },
+    { headGuide: null },
+    { headGuide: false },
+    { headGuide: 'data:image/png;base64,' + damaged.toString('base64') },
+    { headGuide: 'data:image/png;base64,' + Buffer.from(gray).toString('base64') },
+    { headGuide: headGuide.replace('image/png', 'image/jpeg') },
+    { headGuide: headGuide.slice(0, -4) },
+    { headGuide: headGuide + '=' },
+    { headGuide: 'https://example.invalid/photo.png' },
+  ]) assert.equal((await post({ ...input, ...invalid })).status, 400)
+  assert.equal(forward.mock.callCount(), 0)
 })
 
 test('清空本机成图仅允许同源 POST 空对象，转发到固定地址且核对返回结果', async (t) => {
