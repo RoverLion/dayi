@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>搭衣 · 人物模型对照</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #faf9f4;
+      color: #273d32;
+      font:
+        15px/1.6 system-ui,
+        'Microsoft Yahei',
+        sans-serif;
+    }
+    main {
+      max-width: 976px;
+      padding: 24px clamp(16px, 5vw, 46px);
+      margin: auto;
+    }
+    header,
+    .options,
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    header {
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: clamp(21px, 5vw, 29px);
+      font-weight: 600;
+      margin: 0;
+    }
+    small {
+      font-size: 13px;
+      color: #566b60;
+    }
+    label {
+      font-size: 14px;
+      color: #546e5e;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      min-width: min(250px, 100%);
+    }
+    select,
+    button {
+      font: inherit;
+      min-height: 42px;
+      border: 1px solid #cad5c9;
+      border-radius: 12px;
+      padding: 6px 12px;
+      background: white;
+      color: inherit;
+      cursor: pointer;
+    }
+    select {
+      flex: 1;
+    }
+    figure {
+      margin: 18px 0 0;
+    }
+    #stage {
+      width: fit-content;
+      max-width: 100%;
+      margin: auto;
+      position: relative;
+      overflow: hidden;
+      border-radius: 18px;
+      --split: 50%;
+      background: #edece7;
+    }
+    img {
+      display: block;
+      max-height: 61vh;
+      max-width: 100%;
+      width: auto;
+      height: auto;
+      user-select: none;
+    }
+    #old {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      clip-path: inset(0 calc(100% - var(--split)) 0 0);
+    }
+    #bar {
+      position: absolute;
+      left: var(--split);
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: white;
+      box-shadow: 0 0 6px #25453644;
+      pointer-events: none;
+    }
+    #bar:after {
+      content: '↔';
+      font-size: 21px;
+      position: absolute;
+      top: 50%;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      text-align: center;
+      background: white;
+      transform: translate(-50%, -50%);
+    }
+    input {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      opacity: 0;
+      cursor: ew-resize;
+      touch-action: pan-y;
+    }
+    #stage:focus-within {
+      outline: 3px solid #5d8068;
+      outline-offset: 3px;
+    }
+    figcaption {
+      text-align: center;
+      margin: 10px 0 6px;
+      color: #456251;
+    }
+    .tools {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+    }
+    button {
+      font-size: 14px;
+    }
+    button[aria-pressed='true'] {
+      color: #fff;
+      background: #486f56;
+      border-color: #486f56;
+    }
+    footer {
+      margin-top: 18px;
+      padding-top: 12px;
+      border-top: 1px solid #e1e4da;
+      font-size: 13px;
+      color: #546e5e;
+    }
+    a {
+      color: #32634a;
+      text-underline-offset: 4px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+  </style>
+  <main>
+    <header>
+      <h1>搭衣 · 人物模型对照</h1>
+      <small>同一视角 · 实时 3D 截图 · 已关闭 AI</small>
+    </header>
+    <div class="options">
+      <label
+        >部位<select id="item">
+          <option value="shoulder-tee">女模 · 条纹短袖</option>
+          <option value="shoulder-shirt">男模 · 牛津纺衬衫</option>
+          <option value="shoulder-knit">女模 · 针织开衫</option>
+          <option value="shoulder-dress">女模 · 泡泡袖长裙</option>
+          <option value="f">女模 · 脸部与站姿</option>
+          <option value="m">男模 · 脸部与站姿</option>
+        </select></label
+      >
+      <label
+        >机位<select id="view">
+          <option value="front">正面</option>
+          <option value="turn" selected>斜侧 30°</option>
+          <option value="side">侧面</option>
+          <option value="back">背面</option>
+          <option value="body">全身</option>
+        </select></label
+      >
+    </div>
+    <figure>
+      <div id="stage">
+        <img id="latest" alt="更新后" />
+        <img id="old" alt="更新前" />
+        <div id="bar"></div>
+        <input type="range" min="0" max="100" value="50" aria-label="左侧更新前画面的占比" />
+      </div>
+      <p id="error" hidden>当前视角缺少对照图，请检查 screenshots 中对应的模型截图。</p>
+      <figcaption>左边为更新前，右边为更新后。拖动分割线或用方向键比较。</figcaption>
+      <div class="tools">
+        <button data-pos="100">更新前</button><button data-pos="50">左右对照</button
+        ><button data-pos="0">更新后</button>
+      </div>
+    </figure>
+    <footer>
+      <span>公开参考图仅用于目视对比</span>
+      <a
+        href="https://cms-assets.unrealengine.com/cm6ts095h04fm07oh6wxhfjst/resize=width:1920/quality=value:90/auto_image/cmamvljro1dzt07n85fhht847?width=1920"
+        target="_blank"
+        rel="noreferrer"
+        >MetaHuman 眼部</a
+      >
+      <a
+        href="https://cms-assets.unrealengine.com/cm6ts095h04fm07oh6wxhfjst/resize=width:1920/quality=value:90/auto_image/cmbev3tp4azpz07n03jdh02na?width=1920"
+        target="_blank"
+        rel="noreferrer"
+        >MetaHuman 肩颈</a
+      >
+      <a
+        href="https://support.clo3d.com/hc/user_images/r0q4lXfJKzJpmNYV6w30Yg.png"
+        target="_blank"
+        rel="noreferrer"
+        >CLO 短袖版型</a
+      >
+    </footer>
+  </main>
+  <script>
+    const folder =
+      new URLSearchParams(location.search).get('detail') === '3'
+        ? '../screenshots/3x/'
+        : '../screenshots/'
+    const byId = (id) => document.getElementById(id)
+    const item = byId('item'),
+      view = byId('view'),
+      stage = byId('stage'),
+      slider = stage.querySelector('input')
+    const buttons = document.querySelectorAll('button')
+    function display() {
+      stage.style.setProperty('--split', slider.value + '%')
+      for (const button of buttons)
+        button.setAttribute('aria-pressed', button.dataset.pos === slider.value)
+    }
+    let revision = 0
+    async function change() {
+      const current = ++revision
+      const cloth = item.value.startsWith('shoulder')
+      view.querySelector('[value=body]').disabled = cloth
+      if (cloth && view.value === 'body') view.value = 'front'
+      const suffix =
+        cloth && view.value === 'front'
+          ? ''
+          : '-' + (!cloth && view.value === 'side' ? 'profile' : view.value)
+      const photos = [byId('old'), byId('latest')]
+      stage.hidden = true
+      byId('error').hidden = true
+      try {
+        await Promise.all(
+          photos.map((img, i) => {
+            img.src =
+              folder + 'people-' + (i ? 'after' : 'before') + '-' + item.value + suffix + '.png'
+            return img.decode()
+          }),
+        )
+        if (revision === current) stage.hidden = false
+      } catch {
+        if (revision === current) byId('error').hidden = false
+      }
+    }
+    for (const button of buttons)
+      button.onclick = () => {
+        slider.value = button.dataset.pos
+        display()
+      }
+    slider.oninput = display
+    item.onchange = view.onchange = change
+    display()
+    change()
+  </script>
+</html>
